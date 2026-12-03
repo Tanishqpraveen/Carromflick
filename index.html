@@ -3,868 +3,715 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>NEON BREAKER // Hand-Gesture Arcade</title>
-  <!-- Tailwind CSS for crisp UI overlays -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <!-- MediaPipe Hands & Camera Utilities via jsDelivr CDN -->
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+  <title>PI-BREAKER 480p // Lightweight Hand-Gesture Arcade</title>
+  <!-- Only load the core MediaPipe Hands library (no camera_utils or drawing_utils bloat) -->
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
-  <!-- Google Fonts: Orbitron for arcade headers & Inter for clean UI -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Orbitron:wght@600;700;900&display=swap" rel="stylesheet">
   <style>
     * {
       box-sizing: border-box;
       user-select: none;
       -webkit-user-select: none;
     }
-    body, html {
+    html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
+      background: #0a0e17;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
       overflow: hidden;
-      background-color: #050814;
-      font-family: 'Inter', sans-serif;
-      color: #f8fafc;
-    }
-    .font-arcade {
-      font-family: 'Orbitron', sans-serif;
-    }
-    #game-container {
-      position: relative;
-      width: 100vw;
-      height: 100vh;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      background: radial-gradient(circle at 50% 20%, #0f172a 0%, #050814 80%);
+    }
+    #app {
+      width: 100%;
+      max-width: 740px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    /* Crisp flat top HUD bar - zero backdrop-filter blur */
+    .hud-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+    .hud-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .stat-label {
+      color: #64748b;
+      font-size: 10px;
+      text-transform: uppercase;
+    }
+    .stat-val {
+      color: #38bdf8;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .stat-val.lives { color: #f43f5e; }
+    .stat-val.fps { color: #34d399; font-size: 12px; }
+
+    /* Fixed 4:3 (640x480) Canvas Wrapper */
+    .stage-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #060911;
+      border: 2px solid #1e293b;
+      border-radius: 6px;
+      overflow: hidden;
     }
     canvas#gameCanvas {
       display: block;
       width: 100%;
       height: 100%;
+      image-rendering: pixelated;
       touch-action: none;
     }
-    /* Custom glowing neon button */
-    .neon-btn {
-      background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%);
-      box-shadow: 0 0 20px rgba(6, 182, 212, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.4);
-      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+
+    /* Compact 160x120 PiP Camera Box in Bottom-Right of Stage */
+    #pip-box {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      width: 144px;
+      height: 108px;
+      background: #020617;
+      border: 1px solid #334155;
+      border-radius: 4px;
+      overflow: hidden;
+      z-index: 5;
+      pointer-events: none;
     }
-    .neon-btn:hover {
-      transform: translateY(-2px) scale(1.02);
-      box-shadow: 0 0 30px rgba(6, 182, 212, 0.8), inset 0 1px 1px rgba(255, 255, 255, 0.6);
+    #pip-box.hidden {
+      display: none;
     }
-    .neon-btn:active {
-      transform: translateY(1px) scale(0.98);
-    }
-    /* Glassmorphism panel */
-    .glass-panel {
-      background: rgba(15, 23, 42, 0.78);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      border: 1px solid rgba(56, 189, 248, 0.25);
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7), 0 0 25px rgba(6, 182, 212, 0.12);
-    }
-    /* Custom range slider */
-    input[type=range] {
-      -webkit-appearance: none;
-      background: transparent;
-    }
-    input[type=range]::-webkit-slider-thumb {
-      -webkit-appearance: none;
-      height: 14px;
-      width: 14px;
-      border-radius: 50%;
-      background: #22d3ee;
-      cursor: pointer;
-      margin-top: -5px;
-      box-shadow: 0 0 8px #22d3ee;
-    }
-    input[type=range]::-webkit-slider-runnable-track {
+    canvas#pipCanvas {
       width: 100%;
-      height: 4px;
-      cursor: pointer;
-      background: rgba(148, 163, 184, 0.3);
+      height: 100%;
+      display: block;
+    }
+    #pip-tag {
+      position: absolute;
+      top: 2px;
+      left: 4px;
+      font-size: 9px;
+      font-weight: 700;
+      color: #38bdf8;
+      background: rgba(2, 6, 23, 0.75);
+      padding: 1px 4px;
       border-radius: 2px;
+    }
+
+    /* Bottom Control Strip */
+    .controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 11px;
+    }
+    .btn {
+      background: #1e293b;
+      color: #e2e8f0;
+      border: 1px solid #334155;
+      border-radius: 4px;
+      padding: 5px 10px;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: #334155; }
+    .btn.primary {
+      background: #0284c7;
+      border-color: #38bdf8;
+      color: #ffffff;
+    }
+    .btn.primary:hover { background: #0369a1; }
+    .slider-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: #94a3b8;
+    }
+    input[type="range"] {
+      width: 85px;
+      accent-color: #38bdf8;
+      cursor: pointer;
+    }
+
+    /* Lightweight Flat Modal Overlay */
+    #overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(6, 9, 17, 0.88);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 20px;
+      z-index: 10;
+    }
+    #overlay.hidden {
+      display: none;
+    }
+    #overlay h1 {
+      margin: 0 0 8px 0;
+      font-size: 26px;
+      color: #38bdf8;
+      letter-spacing: 1px;
+    }
+    #overlay p {
+      margin: 0 0 16px 0;
+      max-width: 440px;
+      font-size: 12px;
+      line-height: 1.5;
+      color: #cbd5e1;
+    }
+    .btn-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .badge-info {
+      font-size: 10px;
+      color: #34d399;
+      border: 1px solid #065f46;
+      background: #022c22;
+      padding: 2px 8px;
+      border-radius: 4px;
+      margin-bottom: 10px;
     }
   </style>
 </head>
 <body>
-  <div id="game-container">
-    <!-- Hidden raw video element fed into MediaPipe -->
-    <video id="input_video" class="hidden" playsinline autoplay muted></video>
-
-    <!-- Main Full-Screen Game Canvas -->
-    <canvas id="gameCanvas"></canvas>
-
-    <!-- Top HUD Bar -->
-    <header class="absolute top-0 left-0 right-0 z-20 flex flex-wrap items-center justify-between gap-2 px-4 py-3 md:px-8 pointer-events-none">
-      <!-- Score & High Score -->
-      <div class="flex items-center gap-3 md:gap-5 pointer-events-auto">
-        <div class="glass-panel rounded-xl px-3.5 py-2 flex items-center gap-3">
-          <div>
-            <div class="text-[10px] uppercase tracking-widest text-cyan-400 font-semibold">Score</div>
-            <div id="hud-score" class="font-arcade text-lg md:text-2xl font-bold text-white leading-none">00000</div>
-          </div>
-          <div class="h-7 w-px bg-slate-700/80"></div>
-          <div>
-            <div class="text-[10px] uppercase tracking-widest text-amber-400 font-semibold">Best</div>
-            <div id="hud-high" class="font-arcade text-sm md:text-lg font-bold text-amber-200 leading-none">00000</div>
-          </div>
+  <div id="app">
+    <!-- Top Telemetry & Score HUD -->
+    <div class="hud-bar">
+      <div class="hud-group">
+        <div>
+          <div class="stat-label">Score</div>
+          <div id="hud-score" class="stat-val">00000</div>
         </div>
-
-        <!-- Level & Lives -->
-        <div class="glass-panel rounded-xl px-3.5 py-2 flex items-center gap-3">
-          <div>
-            <div class="text-[10px] uppercase tracking-widest text-purple-400 font-semibold">Stage</div>
-            <div id="hud-level" class="font-arcade text-base md:text-xl font-bold text-white leading-none">01</div>
-          </div>
-          <div class="h-7 w-px bg-slate-700/80"></div>
-          <div>
-            <div class="text-[10px] uppercase tracking-widest text-rose-400 font-semibold">Lives</div>
-            <div id="hud-lives" class="flex items-center gap-1 mt-0.5 text-rose-400 text-sm md:text-base leading-none">
-              <!-- Populated by JS -->
-            </div>
-          </div>
+        <div>
+          <div class="stat-label">Best</div>
+          <div id="hud-best" class="stat-val">00000</div>
+        </div>
+        <div>
+          <div class="stat-label">Stage</div>
+          <div id="hud-level" class="stat-val">01</div>
+        </div>
+        <div>
+          <div class="stat-label">Lives</div>
+          <div id="hud-lives" class="stat-val lives">♥♥♥</div>
         </div>
       </div>
 
-      <!-- Controls & Status Pill -->
-      <div class="flex items-center gap-2 pointer-events-auto">
-        <!-- Camera Status Indicator -->
-        <div id="cam-status-badge" class="glass-panel rounded-xl px-3 py-2 flex items-center gap-2 text-xs font-medium">
-          <span id="cam-status-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse"></span>
-          <span id="cam-status-text" class="hidden sm:inline text-slate-200">Camera Standby</span>
+      <div class="hud-group">
+        <div>
+          <div class="stat-label">Game FPS</div>
+          <div id="hud-game-fps" class="stat-val fps">60</div>
         </div>
-
-        <!-- Input Mode Toggle Button -->
-        <button id="btn-toggle-mode" title="Switch between Hand Camera and Mouse/Keyboard"
-          class="glass-panel hover:border-cyan-400/60 rounded-xl px-3 py-2 text-xs font-semibold text-cyan-300 flex items-center gap-1.5 transition cursor-pointer">
-          <span id="mode-icon">✋</span>
-          <span id="mode-label">Hand Mode</span>
-        </button>
-
-        <!-- Sound Mute Toggle -->
-        <button id="btn-mute" title="Toggle Arcade Audio"
-          class="glass-panel hover:border-cyan-400/60 rounded-xl p-2 text-slate-200 transition cursor-pointer">
-          <svg id="icon-sound-on" class="w-5 h-5 text-cyan-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14"/>
-          </svg>
-          <svg id="icon-sound-off" class="w-5 h-5 text-rose-400 hidden" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"/>
-          </svg>
-        </button>
-
-        <!-- Pause / Settings Button -->
-        <button id="btn-pause" title="Pause / Settings"
-          class="glass-panel hover:border-cyan-400/60 rounded-xl p-2 text-slate-200 transition cursor-pointer">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
-          </svg>
-        </button>
-      </div>
-    </header>
-
-    <!-- Picture-in-Picture (PiP) Hand Tracking Overlay -->
-    <div id="pip-container" class="fixed bottom-4 right-4 z-20 glass-panel rounded-2xl p-2 w-44 sm:w-56 transition-all duration-300">
-      <div class="flex items-center justify-between px-1.5 pb-1.5">
-        <span class="text-[10px] font-arcade uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
-          <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span> Hand Tracker
-        </span>
-        <span id="gesture-badge" class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">NO HAND</span>
-      </div>
-      <!-- Mirrored Skeleton Canvas -->
-      <div class="relative w-full aspect-[4/3] rounded-xl overflow-hidden bg-slate-950 border border-slate-800">
-        <canvas id="pipCanvas" class="w-full h-full block"></canvas>
-        <!-- Placeholder message when camera is off -->
-        <div id="pip-placeholder" class="absolute inset-0 flex flex-col items-center justify-center text-center p-2 bg-slate-900/90">
-          <span class="text-xl mb-1">📷</span>
-          <span class="text-[10px] text-slate-400 leading-tight">Enable camera to track hand skeleton</span>
+        <div>
+          <div class="stat-label">AI FPS (480p)</div>
+          <div id="hud-ai-fps" class="stat-val fps">--</div>
         </div>
-      </div>
-      <!-- Horizontal Tracking Indicator Bar -->
-      <div class="mt-2 px-1">
-        <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden relative">
-          <div id="hand-track-bar" class="absolute top-0 bottom-0 w-6 -ml-3 bg-cyan-400 rounded-full shadow-[0_0_8px_#22d3ee] transition-all duration-75" style="left: 50%;"></div>
-        </div>
-      </div>
-      <!-- Quick Sensitivity Slider -->
-      <div class="mt-2 px-1 flex items-center justify-between gap-2">
-        <label for="slider-smoothing" class="text-[10px] text-slate-400 whitespace-nowrap">Smooth</label>
-        <input id="slider-smoothing" type="range" min="0.1" max="0.9" step="0.05" value="0.35" class="w-full" />
       </div>
     </div>
 
-    <!-- Center Modal Overlay (Start Screen / Pause / Game Over / Victory) -->
-    <div id="modal-overlay" class="fixed inset-0 z-30 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
-      <div class="glass-panel rounded-3xl max-w-md w-full p-6 sm:p-8 text-center relative overflow-hidden">
-        <!-- Decorative Top Glow -->
-        <div class="absolute -top-24 left-1/2 -translate-x-1/2 w-64 h-48 bg-cyan-500/20 blur-3xl pointer-events-none"></div>
+    <!-- 4:3 Logical 640x480 Playfield -->
+    <div class="stage-wrap">
+      <video id="cam-video" playsinline autoplay muted style="display:none;"></video>
+      <canvas id="gameCanvas" width="640" height="480"></canvas>
 
-        <div id="modal-badge" class="inline-block px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 text-xs font-arcade tracking-widest uppercase mb-3">
-          Raspberry Pi &amp; Webcam Ready
-        </div>
+      <!-- Lightweight PiP Hand Tracking Preview -->
+      <div id="pip-box" class="hidden">
+        <canvas id="pipCanvas" width="160" height="120"></canvas>
+        <div id="pip-tag">NO HAND</div>
+      </div>
 
-        <h1 id="modal-title" class="font-arcade text-3xl sm:text-4xl font-black tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 via-white to-purple-400 mb-3">
-          NEON BREAKER
-        </h1>
-
-        <p id="modal-subtitle" class="text-slate-300 text-sm leading-relaxed mb-6">
-          Slide your hand <strong class="text-cyan-300">Left &amp; Right</strong> in front of the camera to pilot the energy paddle. <strong class="text-amber-300">Pinch or Close Fist</strong> (or press Space/Click) to launch the plasma orb!
+      <!-- Start / Pause / Game Over Screen -->
+      <div id="overlay">
+        <div class="badge-info">RASPBERRY PI 4 LITE ENGINE • 640x480 NATIVE</div>
+        <h1 id="ov-title">PI-BREAKER 480p</h1>
+        <p id="ov-desc">
+          Move your hand <strong>Left &amp; Right</strong> in front of the 480p camera to slide the paddle.
+          <strong>Pinch / Fist</strong> (or click/Spacebar) to launch the ball.
         </p>
-
-        <!-- Stats Summary (Shown on Pause / Game Over) -->
-        <div id="modal-stats" class="hidden grid grid-cols-2 gap-3 mb-6">
-          <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
-            <div class="text-[11px] uppercase tracking-wider text-slate-400">Final Score</div>
-            <div id="modal-final-score" class="font-arcade text-2xl font-bold text-cyan-300 mt-0.5">0</div>
-          </div>
-          <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
-            <div class="text-[11px] uppercase tracking-wider text-slate-400">Stage Reached</div>
-            <div id="modal-final-stage" class="font-arcade text-2xl font-bold text-purple-300 mt-0.5">1</div>
-          </div>
+        <p id="ov-warn" style="color:#fbbf24; display:none;"></p>
+        <div class="btn-row">
+          <button id="btn-cam-start" class="btn primary">Start 480p Hand Camera</button>
+          <button id="btn-classic-start" class="btn">Mouse / Keys Only</button>
         </div>
+      </div>
+    </div>
 
-        <!-- Camera Error Notice (If permission denied or no camera) -->
-        <div id="camera-alert" class="hidden mb-5 p-3 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs text-left">
-          <strong>Camera Unavailable:</strong> Switched automatically to <strong>Mouse / Touch / Arrow Keys</strong> mode so you can still play smoothly!
-        </div>
+    <!-- Compact Hardware & Sensitivity Controls -->
+    <div class="controls-bar">
+      <div class="slider-wrap" title="Adjust how wide you need to move your hand across the 480p camera">
+        <label for="zone-slider">Active Zone:</label>
+        <input id="zone-slider" type="range" min="0.35" max="0.95" step="0.05" value="0.60" />
+        <span id="zone-val">60%</span>
+      </div>
 
-        <!-- Primary Action Buttons -->
-        <div class="flex flex-col gap-3">
-          <button id="btn-start-cam" class="neon-btn w-full py-3.5 px-6 rounded-2xl font-arcade font-bold text-sm sm:text-base text-slate-950 tracking-wider uppercase cursor-pointer">
-            Enable Camera &amp; Play
-          </button>
-
-          <button id="btn-start-classic" class="w-full py-3 px-6 rounded-2xl bg-slate-800/90 hover:bg-slate-800 border border-slate-700 hover:border-cyan-400/40 text-slate-200 font-semibold text-sm transition cursor-pointer">
-            Play with Mouse / Touch / Keys
-          </button>
-        </div>
-
-        <!-- Quick Legend -->
-        <div class="mt-6 pt-5 border-t border-slate-800/80 grid grid-cols-4 gap-2 text-[11px] text-slate-400">
-          <div class="flex flex-col items-center">
-            <span class="w-6 h-6 rounded-lg bg-cyan-500/20 border border-cyan-400/50 text-cyan-300 flex items-center justify-center font-bold mb-1">W</span>
-            <span>Wide</span>
-          </div>
-          <div class="flex flex-col items-center">
-            <span class="w-6 h-6 rounded-lg bg-purple-500/20 border border-purple-400/50 text-purple-300 flex items-center justify-center font-bold mb-1">M</span>
-            <span>Multi-Ball</span>
-          </div>
-          <div class="flex flex-col items-center">
-            <span class="w-6 h-6 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-300 flex items-center justify-center font-bold mb-1">F</span>
-            <span>Fireball</span>
-          </div>
-          <div class="flex flex-col items-center">
-            <span class="w-6 h-6 rounded-lg bg-rose-500/20 border border-rose-400/50 text-rose-300 flex items-center justify-center font-bold mb-1">+1</span>
-            <span>Life</span>
-          </div>
-        </div>
+      <div class="hud-group" style="gap:6px;">
+        <button id="btn-toggle-pip" class="btn" title="Hide camera preview to save Pi 4 GPU cycles">Hide PiP</button>
+        <button id="btn-toggle-mode" class="btn">Mode: Hand</button>
+        <button id="btn-mute" class="btn">Sound: ON</button>
+        <button id="btn-pause" class="btn">Pause</button>
       </div>
     </div>
   </div>
 
   <script>
     /**
-     * ============================================================================
-     * NEON BREAKER // Hand-Gesture Brick Breaker Game
-     * Single-file HTML5 implementation with MediaPipe Hands & Web Audio API
-     * ============================================================================
+     * ==========================================================================
+     * PI-BREAKER 480p — Ultra-Lightweight HTML5 Brick Breaker for Raspberry Pi 4
+     * - Hardware-accelerated 2D canvas (alpha: false, desynchronized: true)
+     * - Zero shadowBlur, zero backdrop-filter, zero per-frame gradient allocations
+     * - Decoupled MediaPipe Hands inference (~15-18 FPS) + 60 FPS EMA interpolation
+     * ==========================================================================
      */
 
-    // ----------------------------------------------------------------------------
-    // 1. WEB AUDIO SYNTHESIZER (Zero external audio files required)
-    // ----------------------------------------------------------------------------
-    class ArcadeAudio {
-      constructor() {
-        this.ctx = null;
-        this.muted = false;
-      }
-
+    // --------------------------------------------------------------------------
+    // 1. MINIMALIST WEB AUDIO BEEP SYNTHESIZER
+    // --------------------------------------------------------------------------
+    const Sound = {
+      ctx: null,
+      muted: false,
       init() {
         if (!this.ctx) {
-          const AudioCtx = window.AudioContext || window.webkitAudioContext;
-          if (AudioCtx) {
-            this.ctx = new AudioCtx();
-          }
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) this.ctx = new AC();
         }
         if (this.ctx && this.ctx.state === 'suspended') {
           this.ctx.resume();
         }
-      }
-
-      toggleMute() {
-        this.muted = !this.muted;
-        return this.muted;
-      }
-
-      playTone(freq, type = 'sine', duration = 0.1, vol = 0.15, slideTo = null) {
+      },
+      beep(freq, dur = 0.06, type = 'square', vol = 0.08) {
         if (this.muted || !this.ctx) return;
         try {
-          const now = this.ctx.currentTime;
+          const t = this.ctx.currentTime;
           const osc = this.ctx.createOscillator();
           const gain = this.ctx.createGain();
-
           osc.type = type;
-          osc.frequency.setValueAtTime(freq, now);
-          if (slideTo) {
-            osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
-          }
-
-          gain.gain.setValueAtTime(vol, now);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-
+          osc.frequency.setValueAtTime(freq, t);
+          gain.gain.setValueAtTime(vol, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
           osc.connect(gain);
           gain.connect(this.ctx.destination);
-
-          osc.start(now);
-          osc.stop(now + duration);
-        } catch (e) {
-          // Ignore audio scheduling errors
-        }
+          osc.start(t);
+          osc.stop(t + dur);
+        } catch (e) {}
       }
+    };
 
-      paddleHit() {
-        this.playTone(320, 'triangle', 0.09, 0.2, 520);
-      }
-
-      wallHit() {
-        this.playTone(220, 'sine', 0.06, 0.12, 180);
-      }
-
-      brickHit(hpRemaining) {
-        if (hpRemaining > 0) {
-          this.playTone(440, 'square', 0.07, 0.1, 380);
-        } else {
-          this.playTone(580, 'triangle', 0.12, 0.18, 880);
-        }
-      }
-
-      powerup() {
-        this.playTone(523.25, 'sine', 0.08, 0.18);
-        setTimeout(() => this.playTone(659.25, 'sine', 0.08, 0.18), 65);
-        setTimeout(() => this.playTone(1046.5, 'triangle', 0.18, 0.2), 130);
-      }
-
-      launch() {
-        this.playTone(260, 'sawtooth', 0.18, 0.15, 640);
-      }
-
-      loseLife() {
-        this.playTone(300, 'sawtooth', 0.25, 0.2, 110);
-        setTimeout(() => this.playTone(180, 'sawtooth', 0.35, 0.2, 75), 180);
-      }
-
-      levelClear() {
-        const notes = [523.25, 659.25, 783.99, 1046.5];
-        notes.forEach((n, i) => {
-          setTimeout(() => this.playTone(n, 'triangle', 0.18, 0.2), i * 100);
-        });
-      }
-    }
-
-    const sfx = new ArcadeAudio();
-
-    // ----------------------------------------------------------------------------
-    // 2. GAME STATE & CONFIGURATION
-    // ----------------------------------------------------------------------------
+    // --------------------------------------------------------------------------
+    // 2. CANVAS & DOM REFERENCES (Low-Latency Pi 4 Context)
+    // --------------------------------------------------------------------------
     const canvas = document.getElementById('gameCanvas');
-    const ctx = canvas.getContext('2d');
+    // alpha: false + desynchronized: true bypasses Chromium compositor overhead on Pi 4
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+
+    const pipBox = document.getElementById('pip-box');
     const pipCanvas = document.getElementById('pipCanvas');
-    const pipCtx = pipCanvas.getContext('2d');
-    const videoElement = document.getElementById('input_video');
+    const pipCtx = pipCanvas.getContext('2d', { alpha: false });
+    const pipTag = document.getElementById('pip-tag');
+    const videoEl = document.getElementById('cam-video');
+
+    const W = 640; // Fixed logical width (matches 480p 4:3)
+    const H = 480; // Fixed logical height
 
     // UI Elements
     const hudScore = document.getElementById('hud-score');
-    const hudHigh = document.getElementById('hud-high');
+    const hudBest = document.getElementById('hud-best');
     const hudLevel = document.getElementById('hud-level');
     const hudLives = document.getElementById('hud-lives');
-    const modalOverlay = document.getElementById('modal-overlay');
-    const modalTitle = document.getElementById('modal-title');
-    const modalSubtitle = document.getElementById('modal-subtitle');
-    const modalBadge = document.getElementById('modal-badge');
-    const modalStats = document.getElementById('modal-stats');
-    const modalFinalScore = document.getElementById('modal-final-score');
-    const modalFinalStage = document.getElementById('modal-final-stage');
-    const cameraAlert = document.getElementById('camera-alert');
-    const btnStartCam = document.getElementById('btn-start-cam');
-    const btnStartClassic = document.getElementById('btn-start-classic');
-    const btnToggleMode = document.getElementById('btn-toggle-mode');
-    const modeIcon = document.getElementById('mode-icon');
-    const modeLabel = document.getElementById('mode-label');
-    const camStatusDot = document.getElementById('cam-status-dot');
-    const camStatusText = document.getElementById('cam-status-text');
-    const pipPlaceholder = document.getElementById('pip-placeholder');
-    const gestureBadge = document.getElementById('gesture-badge');
-    const handTrackBar = document.getElementById('hand-track-bar');
-    const sliderSmoothing = document.getElementById('slider-smoothing');
+    const hudGameFps = document.getElementById('hud-game-fps');
+    const hudAiFps = document.getElementById('hud-ai-fps');
 
-    // Persistent High Score
-    let highScore = parseInt(localStorage.getItem('neon_breaker_high') || '0', 10);
-    hudHigh.textContent = String(highScore).padStart(5, '0');
+    const overlay = document.getElementById('overlay');
+    const ovTitle = document.getElementById('ov-title');
+    const ovDesc = document.getElementById('ov-desc');
+    const ovWarn = document.getElementById('ov-warn');
+    const btnCamStart = document.getElementById('btn-cam-start');
+    const btnClassicStart = document.getElementById('btn-classic-start');
+    const zoneSlider = document.getElementById('zone-slider');
+    const zoneVal = document.getElementById('zone-val');
 
-    // Core Game State
+    // --------------------------------------------------------------------------
+    // 3. GAME STATE & ENTITIES
+    // --------------------------------------------------------------------------
+    let bestScore = parseInt(localStorage.getItem('pi_breaker_best') || '0', 10);
+    hudBest.textContent = String(bestScore).padStart(5, '0');
+
     const state = {
-      status: 'MENU', // 'MENU', 'PLAYING', 'PAUSED', 'GAMEOVER'
+      mode: 'MENU',        // MENU | PLAYING | PAUSED | GAMEOVER
+      inputMode: 'HAND',   // HAND | CLASSIC
+      camReady: false,
+      handVisible: false,
+      pipVisible: true,
+      targetX: 0.5,        // Normalized [0..1]
+      smoothX: 0.5,        // EMA smoothed [0..1]
+      activeZone: 0.60,    // Middle 60% of 480p camera maps to 100% paddle travel
       score: 0,
       level: 1,
       lives: 3,
-      controlMode: 'HAND', // 'HAND' or 'CLASSIC'
-      cameraActive: false,
-      cameraInitializing: false,
-      handDetected: false,
-      targetNormalizedX: 0.5, // 0.0 (left) to 1.0 (right)
-      smoothedNormalizedX: 0.5,
-      smoothingFactor: 0.35, // Controlled by slider
-      pinchTriggered: false,
-      keys: { left: false, right: false },
-      shakeTimer: 0,
-      fireballTimer: 0,
-      widePaddleTimer: 0
+      wideTimer: 0,
+      slowTimer: 0,
+      keys: { left: false, right: false }
     };
 
-    // Playfield dimensions (dynamically updated on resize)
-    let width = window.innerWidth;
-    let height = window.innerHeight;
-    let playArea = { x: 0, y: 0, w: width, h: height };
-
-    // Entities
     const paddle = {
-      x: 0,
-      y: 0,
-      baseWidth: 130,
-      width: 130,
-      height: 16,
-      speed: 900,
-      color: '#22d3ee'
+      w: 96,
+      baseW: 96,
+      h: 12,
+      x: (W - 96) / 2,
+      y: H - 26
     };
 
-    let balls = [];
+    const ball = {
+      x: W / 2,
+      y: paddle.y - 8,
+      r: 6,
+      speed: 310,
+      vx: 0,
+      vy: 0,
+      stuck: true
+    };
+
     let bricks = [];
-    let particles = [];
     let powerups = [];
-    let floatingTexts = [];
+    let sparks = []; // Capped at max 15 simple rectangles for Pi 4 speed
 
-    // Brick Color Palette by Hit Points / Tier
-    const BRICK_THEMES = [
-      { fill: '#06b6d4', glow: 'rgba(6, 182, 212, 0.55)', border: '#67e8f9' },   // 1 HP - Cyan
-      { fill: '#8b5cf6', glow: 'rgba(139, 92, 246, 0.55)', border: '#c4b5fd' },  // 2 HP - Violet
-      { fill: '#f59e0b', glow: 'rgba(245, 158, 11, 0.55)', border: '#fcd34d' },  // 3 HP - Amber
-      { fill: '#f43f5e', glow: 'rgba(244, 63, 94, 0.6)', border: '#fda4af' }     // 4 HP - Crimson
+    // Solid flat high-contrast colors by brick HP (1, 2, 3)
+    const BRICK_COLORS = ['#38bdf8', '#a855f7', '#f59e0b'];
+
+    const POWERUP_SPECS = [
+      { type: 'WIDE', label: 'W', color: '#38bdf8' },
+      { type: 'SLOW', label: 'S', color: '#34d399' },
+      { type: 'LIFE', label: '+1', color: '#f43f5e' }
     ];
 
-    // Power-up Definitions
-    const POWERUP_TYPES = [
-      { type: 'WIDE', label: 'W', color: '#22d3ee', name: 'WIDE PADDLE' },
-      { type: 'MULTI', label: 'M', color: '#c084fc', name: 'MULTI-BALL' },
-      { type: 'FIRE', label: 'F', color: '#fbbf24', name: 'PLASMA FIREBALL' },
-      { type: 'LIFE', label: '+1', color: '#fb7185', name: 'EXTRA LIFE' }
-    ];
-
-    // ----------------------------------------------------------------------------
-    // 3. RESIZE & RESPONSIVE LAYOUT
-    // ----------------------------------------------------------------------------
-    function resizeCanvas() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      width = window.innerWidth;
-      height = window.innerHeight;
-
-      canvas.width = width * dpr;
-      canvas.height = height * dpr;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      // Constrain playfield aspect ratio cleanly on ultra-wide monitors while staying full-bleed on Pi/mobile
-      const maxPlayWidth = Math.min(width - 24, 1020);
-      playArea = {
-        x: (width - maxPlayWidth) / 2,
-        y: 68, // Below top HUD
-        w: maxPlayWidth,
-        h: height - 84
-      };
-
-      paddle.baseWidth = Math.max(95, Math.min(165, playArea.w * 0.17));
-      paddle.width = state.widePaddleTimer > 0 ? paddle.baseWidth * 1.55 : paddle.baseWidth;
-      paddle.y = playArea.y + playArea.h - 28;
-      paddle.x = Math.max(playArea.x, Math.min(playArea.x + playArea.w - paddle.width, paddle.x || (playArea.x + playArea.w / 2 - paddle.width / 2)));
-
-      // PiP internal resolution
-      pipCanvas.width = 240;
-      pipCanvas.height = 180;
-    }
-
-    window.addEventListener('resize', resizeCanvas);
-    resizeCanvas();
-
-    // ----------------------------------------------------------------------------
-    // 4. LEVEL GENERATOR (5 Distinct Progressive Patterns)
-    // ----------------------------------------------------------------------------
-    function buildLevel(levelNum) {
+    // --------------------------------------------------------------------------
+    // 4. LEVEL BUILDER (4 Distinct Retro Layouts)
+    // --------------------------------------------------------------------------
+    function buildLevel(lvl) {
       bricks = [];
-      const cols = width < 600 ? 7 : 10;
-      const rows = Math.min(8, 4 + Math.floor((levelNum + 1) / 2));
-      const padding = 8;
-      const brickW = (playArea.w - padding * (cols + 1)) / cols;
-      const brickH = Math.max(20, Math.min(28, playArea.h * 0.042));
-      const startY = playArea.y + 34;
-
-      const patternIndex = (levelNum - 1) % 5;
+      const cols = 10;
+      const rows = Math.min(7, 4 + Math.floor((lvl - 1) / 2));
+      const pad = 6;
+      const bw = Math.floor((W - pad * (cols + 1)) / cols);
+      const bh = 18;
+      const topOffset = 36;
+      const pattern = (lvl - 1) % 4;
 
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
-          let include = true;
-          const centerCol = (cols - 1) / 2;
-          const distFromCenter = Math.abs(c - centerCol);
+          let keep = true;
+          const mid = (cols - 1) / 2;
+          const dist = Math.abs(c - mid);
 
-          if (patternIndex === 1) {
-            // Pyramid pattern
-            include = distFromCenter <= r + 0.5;
-          } else if (patternIndex === 2) {
-            // Diamond pattern
-            const midRow = (rows - 1) / 2;
-            include = (Math.abs(r - midRow) + distFromCenter) <= Math.max(rows, cols) * 0.52;
-          } else if (patternIndex === 3) {
-            // Fortress pillars
-            include = (c % 2 === 0) || (r === 0) || (r === rows - 1);
-          } else if (patternIndex === 4) {
-            // Space Invader / Wave
-            include = ((r + c) % 2 === 0) || r === 0;
+          if (pattern === 1) {
+            // Pyramid
+            keep = dist <= r + 0.5;
+          } else if (pattern === 2) {
+            // Checkerboard
+            keep = (r + c) % 2 === 0;
+          } else if (pattern === 3) {
+            // Fortress columns
+            keep = c % 2 === 0 || r === 0 || r === rows - 1;
           }
 
-          if (!include) continue;
+          if (!keep) continue;
 
-          // Calculate Hit Points based on row and current level
           let hp = 1;
-          if (levelNum >= 2 && r === 0) hp = 2;
-          if (levelNum >= 3 && r <= 1) hp = 3;
-          if (levelNum >= 5 && r === 0) hp = 4;
+          if (lvl >= 2 && r === 0) hp = 2;
+          if (lvl >= 3 && r <= 1) hp = 3;
 
           bricks.push({
-            x: playArea.x + padding + c * (brickW + padding),
-            y: startY + r * (brickH + padding),
-            w: brickW,
-            h: brickH,
-            hp: hp,
-            maxHp: hp,
-            hitFlash: 0
+            x: pad + c * (bw + pad),
+            y: topOffset + r * (bh + pad),
+            w: bw,
+            h: bh,
+            hp: hp
           });
         }
       }
     }
 
-    // ----------------------------------------------------------------------------
-    // 5. BALL, PARTICLE & POWERUP HELPERS
-    // ----------------------------------------------------------------------------
-    function createBall(stuck = true, x = null, y = null, vx = 0, vy = 0) {
-      const baseSpeed = Math.min(760, 440 + (state.level - 1) * 38);
-      return {
-        x: x !== null ? x : paddle.x + paddle.width / 2,
-        y: y !== null ? y : paddle.y - 10,
-        radius: 8,
-        speed: baseSpeed,
-        vx: vx,
-        vy: vy,
-        stuck: stuck,
-        trail: []
-      };
+    function resetBall(stuck = true) {
+      ball.stuck = stuck;
+      ball.speed = Math.min(480, 300 + (state.level - 1) * 24);
+      if (state.slowTimer > 0) ball.speed *= 0.78;
+      ball.x = paddle.x + paddle.w / 2;
+      ball.y = paddle.y - ball.r - 1;
+      ball.vx = 0;
+      ball.vy = 0;
     }
 
-    function launchStuckBalls() {
-      let launched = false;
-      balls.forEach(b => {
-        if (b.stuck) {
-          b.stuck = false;
-          // Slight random angle upward (-30 to +30 deg)
-          const angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.55;
-          b.vx = Math.cos(angle) * b.speed;
-          b.vy = Math.sin(angle) * b.speed;
-          launched = true;
-        }
-      });
-      if (launched) {
-        sfx.launch();
-      }
+    function launchBall() {
+      if (!ball.stuck) return;
+      ball.stuck = false;
+      const angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.5;
+      ball.vx = Math.cos(angle) * ball.speed;
+      ball.vy = Math.sin(angle) * ball.speed;
+      Sound.beep(480, 0.08, 'triangle', 0.1);
     }
 
-    function spawnParticles(x, y, color, count = 14) {
-      for (let i = 0; i < count; i++) {
-        const angle = Math.random() * Math.PI * 2;
-        const speed = 60 + Math.random() * 240;
-        particles.push({
+    function addSparks(x, y, color) {
+      // Strictly cap total active particles to 15 to prevent CPU/GPU spikes on Pi 4
+      for (let i = 0; i < 4; i++) {
+        if (sparks.length >= 15) sparks.shift();
+        const a = Math.random() * Math.PI * 2;
+        const spd = 60 + Math.random() * 120;
+        sparks.push({
           x,
           y,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed,
-          life: 0.4 + Math.random() * 0.35,
-          maxLife: 0.75,
-          size: 2 + Math.random() * 3.5,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd,
+          life: 0.25,
           color
         });
       }
     }
 
-    function spawnFloatingText(x, y, text, color = '#ffffff') {
-      floatingTexts.push({
-        x,
-        y,
-        text,
-        color,
-        life: 0.95
-      });
-    }
-
-    function maybeSpawnPowerup(x, y) {
-      // 22% chance to drop a power-up
-      if (Math.random() > 0.22) return;
-      const spec = POWERUP_TYPES[Math.floor(Math.random() * POWERUP_TYPES.length)];
-      powerups.push({
-        x,
-        y,
-        w: 30,
-        h: 18,
-        vy: 185,
-        ...spec
-      });
-    }
-
-    function applyPowerup(p) {
-      sfx.powerup();
-      addScore(150);
-      spawnFloatingText(p.x, p.y - 10, p.name, p.color);
-
-      if (p.type === 'WIDE') {
-        state.widePaddleTimer = 14;
-        paddle.width = paddle.baseWidth * 1.55;
-      } else if (p.type === 'MULTI') {
-        const source = balls[0] || createBall(false, paddle.x + paddle.width / 2, paddle.y - 12);
-        if (balls.length < 6) {
-          const b1 = createBall(false, source.x, source.y, -source.speed * 0.55, -source.speed * 0.83);
-          const b2 = createBall(false, source.x, source.y, source.speed * 0.55, -source.speed * 0.83);
-          balls.push(b1, b2);
-        }
-      } else if (p.type === 'FIRE') {
-        state.fireballTimer = 10;
-      } else if (p.type === 'LIFE') {
-        state.lives = Math.min(5, state.lives + 1);
-        updateHUD();
-      }
+    function updateHud() {
+      hudScore.textContent = String(state.score).padStart(5, '0');
+      hudBest.textContent = String(bestScore).padStart(5, '0');
+      hudLevel.textContent = String(state.level).padStart(2, '0');
+      hudLives.textContent = '♥'.repeat(Math.max(0, state.lives));
     }
 
     function addScore(pts) {
       state.score += pts;
-      if (state.score > highScore) {
-        highScore = state.score;
-        localStorage.setItem('neon_breaker_high', String(highScore));
+      if (state.score > bestScore) {
+        bestScore = state.score;
+        localStorage.setItem('pi_breaker_best', String(bestScore));
       }
-      updateHUD();
+      updateHud();
     }
 
-    function updateHUD() {
-      hudScore.textContent = String(state.score).padStart(5, '0');
-      hudHigh.textContent = String(highScore).padStart(5, '0');
-      hudLevel.textContent = String(state.level).padStart(2, '0');
+    // --------------------------------------------------------------------------
+    // 5. DECOUPLED 480p MEDIAPIPE HANDS TRACKING (Pi 4 Optimized)
+    // --------------------------------------------------------------------------
+    let hands = null;
+    let isInferring = false;
+    let lastAiSendTime = 0;
+    const AI_INTERVAL_MS = 55; // Throttle AI to ~18 FPS max so 60 FPS game loop never stalls
 
-      hudLives.innerHTML = '';
-      for (let i = 0; i < state.lives; i++) {
-        const heart = document.createElement('span');
-        heart.textContent = '♥';
-        heart.className = 'drop-shadow-[0_0_6px_rgba(244,63,94,0.8)]';
-        hudLives.appendChild(heart);
-      }
-    }
+    // AI FPS counter
+    let aiFrameCount = 0;
+    let lastAiFpsTime = performance.now();
 
-    // ----------------------------------------------------------------------------
-    // 6. MEDIAPIPE HANDS CAMERA TRACKING
-    // ----------------------------------------------------------------------------
-    let mpHands = null;
-    let mpCamera = null;
-
-    function setCameraStatus(status, text, colorClass) {
-      camStatusText.textContent = text;
-      camStatusDot.className = `w-2.5 h-2.5 rounded-full ${colorClass}`;
-    }
-
-    function setControlMode(mode) {
-      state.controlMode = mode;
-      if (mode === 'HAND') {
-        modeIcon.textContent = '✋';
-        modeLabel.textContent = 'Hand Mode';
-      } else {
-        modeIcon.textContent = '🖱️';
-        modeLabel.textContent = 'Mouse/Keys';
-      }
-    }
-
-    async function initHandTracking() {
-      if (state.cameraActive) return true;
-      if (state.cameraInitializing) return false;
-
-      state.cameraInitializing = true;
-      setCameraStatus('loading', 'Starting Camera...', 'bg-amber-400 animate-ping');
+    async function startCamera480p() {
+      if (state.camReady) return true;
 
       try {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          throw new Error('Webcam API not supported in this browser.');
+          throw new Error('Webcam API unavailable');
         }
 
-        // Request lightweight 640x480 stream (ideal for Raspberry Pi & laptops)
+        // Explicitly request 480p (640x480) @ 30fps for low USB/CSI bandwidth on Raspberry Pi 4
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+          video: {
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            facingMode: 'user',
+            frameRate: { ideal: 30, max: 30 }
+          },
           audio: false
         });
-        videoElement.srcObject = stream;
-        await videoElement.play();
 
-        mpHands = new Hands({
+        videoEl.srcObject = stream;
+        await videoEl.play();
+
+        hands = new Hands({
           locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
         });
 
-        mpHands.setOptions({
+        hands.setOptions({
           maxNumHands: 1,
-          modelComplexity: 0, // Lite model (0) for ultra-fast FPS on Raspberry Pi & browsers
-          minDetectionConfidence: 0.55,
+          modelComplexity: 0, // Fastest Lite model for ARM Cortex-A72
+          minDetectionConfidence: 0.5,
           minTrackingConfidence: 0.5
         });
 
-        mpHands.onResults(onHandResults);
+        hands.onResults(onHandResults);
 
-        mpCamera = new Camera(videoElement, {
-          onFrame: async () => {
-            if (mpHands && videoElement.readyState >= 2) {
-              await mpHands.send({ image: videoElement });
-            }
-          },
-          width: 640,
-          height: 480
-        });
+        state.camReady = true;
+        state.inputMode = 'HAND';
+        document.getElementById('btn-toggle-mode').textContent = 'Mode: Hand';
+        if (state.pipVisible) pipBox.classList.remove('hidden');
 
-        await mpCamera.start();
-
-        state.cameraActive = true;
-        state.cameraInitializing = false;
-        pipPlaceholder.classList.add('hidden');
-        setControlMode('HAND');
-        setCameraStatus('active', 'Hand Camera Live', 'bg-emerald-400 shadow-[0_0_8px_#34d399]');
+        // Start decoupled inference loop
+        requestAnimationFrame(aiTrackingLoop);
         return true;
       } catch (err) {
-        console.warn('Camera initialization failed:', err);
-        state.cameraInitializing = false;
-        state.cameraActive = false;
-        setControlMode('CLASSIC');
-        setCameraStatus('fallback', 'Mouse / Keys Mode', 'bg-cyan-400');
-        cameraAlert.classList.remove('hidden');
+        console.warn('Camera fallback:', err);
+        state.camReady = false;
+        state.inputMode = 'CLASSIC';
+        document.getElementById('btn-toggle-mode').textContent = 'Mode: Mouse';
+        hudAiFps.textContent = 'OFF';
+        ovWarn.style.display = 'block';
+        ovWarn.textContent = 'Camera unavailable — switched to Mouse / Touch / Arrow Keys.';
         return false;
       }
     }
 
-    function onHandResults(results) {
-      // Draw mirrored camera feed into PiP canvas
-      pipCtx.save();
-      pipCtx.clearRect(0, 0, pipCanvas.width, pipCanvas.height);
-      pipCtx.translate(pipCanvas.width, 0);
-      pipCtx.scale(-1, 1);
+    // Decoupled AI loop: sends a frame only when interval elapsed AND previous frame completed
+    function aiTrackingLoop(now) {
+      if (!state.camReady) return;
 
-      if (results.image) {
-        pipCtx.drawImage(results.image, 0, 0, pipCanvas.width, pipCanvas.height);
+      if (
+        state.inputMode === 'HAND' &&
+        !isInferring &&
+        now - lastAiSendTime >= AI_INTERVAL_MS &&
+        videoEl.readyState >= 2
+      ) {
+        isInferring = true;
+        lastAiSendTime = now;
+        hands.send({ image: videoEl })
+          .catch(() => {})
+          .finally(() => {
+            isInferring = false;
+          });
       }
 
-      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-        const landmarks = results.multiHandLandmarks[0];
-        state.handDetected = true;
-
-        // Draw neon skeleton on PiP
-        if (window.drawConnectors && window.HAND_CONNECTIONS) {
-          drawConnectors(pipCtx, landmarks, HAND_CONNECTIONS, { color: '#22d3ee', lineWidth: 2 });
-        }
-        if (window.drawLandmarks) {
-          drawLandmarks(pipCtx, landmarks, { color: '#f43f5e', lineWidth: 1, radius: 2.5 });
-        }
-
-        // Use Index Finger MCP (9 or 5) & Wrist (0) average for rock-solid horizontal center
-        const rawX = (landmarks[0].x + landmarks[9].x) * 0.5;
-        // Mirror X so moving physical hand left moves paddle left
-        const mirroredX = 1.0 - rawX;
-
-        // Slight edge padding (0.12 to 0.88) so user doesn't have to reach off-camera
-        const mappedX = Math.max(0, Math.min(1, (mirroredX - 0.12) / 0.76));
-        state.targetNormalizedX = mappedX;
-
-        // Detect Pinch (Thumb tip #4 close to Index tip #8) OR Closed Fist (Index tip #8 below PIP #6) to launch ball
-        const thumbTip = landmarks[4];
-        const indexTip = landmarks[8];
-        const indexPip = landmarks[6];
-        const pinchDist = Math.hypot(thumbTip.x - indexTip.x, thumbTip.y - indexTip.y);
-        const isFist = indexTip.y > indexPip.y;
-
-        if (pinchDist < 0.055 || isFist) {
-          gestureBadge.textContent = 'LAUNCH!';
-          gestureBadge.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/30 text-amber-300';
-          if (state.status === 'PLAYING') {
-            launchStuckBalls();
-          }
-        } else {
-          gestureBadge.textContent = 'TRACKING';
-          gestureBadge.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300';
-        }
-      } else {
-        state.handDetected = false;
-        gestureBadge.textContent = 'NO HAND';
-        gestureBadge.className = 'text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400';
-      }
-
-      pipCtx.restore();
+      requestAnimationFrame(aiTrackingLoop);
     }
 
-    // ----------------------------------------------------------------------------
-    // 7. FALLBACK INPUT LISTENERS (Mouse, Touch, Keyboard)
-    // ----------------------------------------------------------------------------
-    window.addEventListener('mousemove', (e) => {
-      if (state.controlMode === 'CLASSIC' || !state.handDetected) {
-        const relX = (e.clientX - playArea.x) / playArea.w;
-        state.targetNormalizedX = Math.max(0, Math.min(1, relX));
+    function onHandResults(results) {
+      // Measure actual AI inference FPS
+      aiFrameCount++;
+      const now = performance.now();
+      if (now - lastAiFpsTime >= 1000) {
+        hudAiFps.textContent = String(aiFrameCount);
+        aiFrameCount = 0;
+        lastAiFpsTime = now;
+      }
+
+      let trackedNormX = null;
+      let gestureLaunch = false;
+
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        const lm = results.multiHandLandmarks[0];
+        state.handVisible = true;
+
+        // Landmark #9 (Middle Finger MCP / palm center) mirrored horizontally
+        const mirroredX = 1.0 - lm[9].x;
+
+        // Map active zone (e.g., middle 60% of 480p frame) to full [0..1] paddle travel
+        const margin = (1.0 - state.activeZone) * 0.5;
+        trackedNormX = Math.max(0, Math.min(1, (mirroredX - margin) / state.activeZone));
+        state.targetX = trackedNormX;
+
+        // Pinch (Thumb tip #4 to Index tip #8) OR Closed Fist (Index tip #8 below PIP #6)
+        const pinchDist = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
+        const isFist = lm[8].y > lm[6].y;
+
+        if (pinchDist < 0.055 || isFist) {
+          gestureLaunch = true;
+          if (state.mode === 'PLAYING') launchBall();
+        }
+      } else {
+        state.handVisible = false;
+      }
+
+      // Draw ultra-lightweight PiP preview (1 video blit + 1 tracking dot, zero skeleton lines)
+      if (state.pipVisible && !pipBox.classList.contains('hidden')) {
+        pipCtx.save();
+        pipCtx.translate(160, 0);
+        pipCtx.scale(-1, 1);
+        pipCtx.drawImage(videoEl, 0, 0, 160, 120);
+        pipCtx.restore();
+
+        // Active zone boundary ticks
+        const marginPx = ((1.0 - state.activeZone) * 0.5) * 160;
+        pipCtx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+        pipCtx.lineWidth = 1;
+        pipCtx.strokeRect(marginPx, 2, 160 - marginPx * 2, 116);
+
+        if (state.handVisible && results.multiHandLandmarks[0]) {
+          const lm9 = results.multiHandLandmarks[0][9];
+          const dotX = (1.0 - lm9.x) * 160;
+          const dotY = lm9.y * 120;
+
+          // Single horizontal guide + tracking dot
+          pipCtx.fillStyle = gestureLaunch ? '#fbbf24' : '#38bdf8';
+          pipCtx.fillRect(dotX - 1, 0, 2, 120);
+          pipCtx.beginPath();
+          pipCtx.arc(dotX, dotY, 5, 0, Math.PI * 2);
+          pipCtx.fill();
+
+          pipTag.textContent = gestureLaunch ? 'LAUNCH!' : 'TRACKING';
+          pipTag.style.color = gestureLaunch ? '#fbbf24' : '#34d399';
+        } else {
+          pipTag.textContent = 'NO HAND';
+          pipTag.style.color = '#94a3b8';
+        }
+      }
+    }
+
+    // --------------------------------------------------------------------------
+    // 6. FALLBACK INPUTS (Mouse, Touch, Keyboard)
+    // --------------------------------------------------------------------------
+    canvas.addEventListener('mousemove', (e) => {
+      if (state.inputMode === 'CLASSIC' || !state.handVisible) {
+        const rect = canvas.getBoundingClientRect();
+        const norm = (e.clientX - rect.left) / rect.width;
+        state.targetX = Math.max(0, Math.min(1, norm));
       }
     });
 
     canvas.addEventListener('touchmove', (e) => {
       if (e.touches.length > 0) {
-        const relX = (e.touches[0].clientX - playArea.x) / playArea.w;
-        state.targetNormalizedX = Math.max(0, Math.min(1, relX));
-        if (state.controlMode === 'HAND' && !state.handDetected) {
-          state.smoothedNormalizedX = state.targetNormalizedX;
-        }
+        const rect = canvas.getBoundingClientRect();
+        const norm = (e.touches[0].clientX - rect.left) / rect.width;
+        state.targetX = Math.max(0, Math.min(1, norm));
       }
     }, { passive: true });
 
     canvas.addEventListener('click', () => {
-      sfx.init();
-      if (state.status === 'PLAYING') {
-        launchStuckBalls();
-      }
+      Sound.init();
+      if (state.mode === 'PLAYING') launchBall();
     });
 
     canvas.addEventListener('touchstart', () => {
-      sfx.init();
-      if (state.status === 'PLAYING') {
-        launchStuckBalls();
-      }
+      Sound.init();
+      if (state.mode === 'PLAYING') launchBall();
     }, { passive: true });
 
     window.addEventListener('keydown', (e) => {
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') state.keys.left = true;
       if (e.code === 'ArrowRight' || e.code === 'KeyD') state.keys.right = true;
       if (e.code === 'Space' || e.code === 'ArrowUp') {
-        sfx.init();
-        if (state.status === 'PLAYING') {
-          launchStuckBalls();
-        }
+        Sound.init();
+        if (state.mode === 'PLAYING') launchBall();
       }
-      if (e.code === 'Escape' || e.code === 'KeyP') {
-        togglePause();
-      }
+      if (e.code === 'KeyP' || e.code === 'Escape') togglePause();
     });
 
     window.addEventListener('keyup', (e) => {
@@ -872,531 +719,391 @@
       if (e.code === 'ArrowRight' || e.code === 'KeyD') state.keys.right = false;
     });
 
-    // ----------------------------------------------------------------------------
-    // 8. UI BUTTON HANDLERS
-    // ----------------------------------------------------------------------------
-    btnStartCam.addEventListener('click', async () => {
-      sfx.init();
-      btnStartCam.textContent = 'Initializing Camera...';
-      await initHandTracking();
-      btnStartCam.textContent = 'Enable Camera & Play';
+    // --------------------------------------------------------------------------
+    // 7. UI CONTROLS & GAME FLOW
+    // --------------------------------------------------------------------------
+    btnCamStart.addEventListener('click', async () => {
+      Sound.init();
+      btnCamStart.textContent = 'Starting 480p Cam...';
+      await startCamera480p();
+      btnCamStart.textContent = 'Start 480p Hand Camera';
       startNewGame();
     });
 
-    btnStartClassic.addEventListener('click', () => {
-      sfx.init();
-      if (!state.cameraActive) {
-        setControlMode('CLASSIC');
-        setCameraStatus('classic', 'Mouse / Keys Mode', 'bg-cyan-400');
+    btnClassicStart.addEventListener('click', () => {
+      Sound.init();
+      if (!state.camReady) {
+        state.inputMode = 'CLASSIC';
+        document.getElementById('btn-toggle-mode').textContent = 'Mode: Mouse';
       }
       startNewGame();
     });
 
-    btnToggleMode.addEventListener('click', async () => {
-      sfx.init();
-      if (state.controlMode === 'CLASSIC') {
-        if (!state.cameraActive) {
-          await initHandTracking();
+    zoneSlider.addEventListener('input', (e) => {
+      state.activeZone = parseFloat(e.target.value);
+      zoneVal.textContent = Math.round(state.activeZone * 100) + '%';
+    });
+
+    document.getElementById('btn-toggle-pip').addEventListener('click', (e) => {
+      state.pipVisible = !state.pipVisible;
+      pipBox.classList.toggle('hidden', !state.pipVisible || !state.camReady);
+      e.target.textContent = state.pipVisible ? 'Hide PiP' : 'Show PiP';
+    });
+
+    document.getElementById('btn-toggle-mode').addEventListener('click', async (e) => {
+      Sound.init();
+      if (state.inputMode === 'CLASSIC') {
+        if (!state.camReady) {
+          await startCamera480p();
         } else {
-          setControlMode('HAND');
+          state.inputMode = 'HAND';
+          e.target.textContent = 'Mode: Hand';
         }
       } else {
-        setControlMode('CLASSIC');
+        state.inputMode = 'CLASSIC';
+        e.target.textContent = 'Mode: Mouse';
       }
     });
 
-    document.getElementById('btn-mute').addEventListener('click', () => {
-      sfx.init();
-      const muted = sfx.toggleMute();
-      document.getElementById('icon-sound-on').classList.toggle('hidden', muted);
-      document.getElementById('icon-sound-off').classList.toggle('hidden', !muted);
+    document.getElementById('btn-mute').addEventListener('click', (e) => {
+      Sound.init();
+      Sound.muted = !Sound.muted;
+      e.target.textContent = Sound.muted ? 'Sound: OFF' : 'Sound: ON';
     });
 
-    document.getElementById('btn-pause').addEventListener('click', () => {
-      togglePause();
-    });
-
-    sliderSmoothing.addEventListener('input', (e) => {
-      state.smoothingFactor = parseFloat(e.target.value);
-    });
+    document.getElementById('btn-pause').addEventListener('click', togglePause);
 
     function startNewGame() {
       state.score = 0;
       state.level = 1;
       state.lives = 3;
-      state.fireballTimer = 0;
-      state.widePaddleTimer = 0;
-      paddle.width = paddle.baseWidth;
-      particles = [];
+      state.wideTimer = 0;
+      state.slowTimer = 0;
+      paddle.w = paddle.baseW;
       powerups = [];
-      floatingTexts = [];
+      sparks = [];
 
-      buildLevel(state.level);
-      balls = [createBall(true)];
-      updateHUD();
+      buildLevel(1);
+      resetBall(true);
+      updateHud();
 
-      state.status = 'PLAYING';
-      modalOverlay.classList.add('hidden');
+      state.mode = 'PLAYING';
+      overlay.classList.add('hidden');
     }
 
     function togglePause() {
-      if (state.status === 'PLAYING') {
-        state.status = 'PAUSED';
-        modalBadge.textContent = 'System Paused';
-        modalTitle.textContent = 'GAME PAUSED';
-        modalSubtitle.textContent = 'Take a breather! Move your hand left/right to align your paddle, then resume.';
-        modalStats.classList.remove('hidden');
-        modalFinalScore.textContent = state.score;
-        modalFinalStage.textContent = state.level;
-        btnStartCam.textContent = 'Resume Game';
-        btnStartCam.onclick = () => {
-          modalOverlay.classList.add('hidden');
-          state.status = 'PLAYING';
-          // Restore default click listener
-          btnStartCam.onclick = null;
+      if (state.mode === 'PLAYING') {
+        state.mode = 'PAUSED';
+        ovTitle.textContent = 'PAUSED';
+        ovDesc.textContent = 'Press Resume or P to continue.';
+        btnCamStart.textContent = 'Resume';
+        btnCamStart.onclick = () => {
+          overlay.classList.add('hidden');
+          state.mode = 'PLAYING';
+          btnCamStart.onclick = null;
         };
-        modalOverlay.classList.remove('hidden');
-      } else if (state.status === 'PAUSED') {
-        modalOverlay.classList.add('hidden');
-        state.status = 'PLAYING';
-        btnStartCam.onclick = null;
+        overlay.classList.remove('hidden');
+      } else if (state.mode === 'PAUSED') {
+        overlay.classList.add('hidden');
+        state.mode = 'PLAYING';
+        btnCamStart.onclick = null;
       }
     }
 
-    function triggerGameOver() {
-      state.status = 'GAMEOVER';
-      sfx.loseLife();
-      modalBadge.textContent = 'Session Complete';
-      modalTitle.textContent = 'GAME OVER';
-      modalSubtitle.textContent = 'Great reflexes! Ready to beat your high score?';
-      modalStats.classList.remove('hidden');
-      modalFinalScore.textContent = state.score;
-      modalFinalStage.textContent = state.level;
-      btnStartCam.textContent = state.cameraActive ? 'Play Again (Hand Mode)' : 'Enable Camera & Play';
-      btnStartCam.onclick = null;
-      modalOverlay.classList.remove('hidden');
+    function gameOver() {
+      state.mode = 'GAMEOVER';
+      Sound.beep(140, 0.35, 'sawtooth', 0.12);
+      ovTitle.textContent = 'GAME OVER';
+      ovDesc.textContent = `Final Score: ${state.score}  |  Stage Reached: ${state.level}`;
+      btnCamStart.textContent = state.camReady ? 'Play Again (Hand)' : 'Start 480p Hand Camera';
+      btnCamStart.onclick = null;
+      overlay.classList.remove('hidden');
     }
 
-    // ----------------------------------------------------------------------------
-    // 9. PHYSICS & GAME LOOP UPDATE
-    // ----------------------------------------------------------------------------
+    // --------------------------------------------------------------------------
+    // 8. 60 FPS PHYSICS UPDATE
+    // --------------------------------------------------------------------------
     function update(dt) {
-      if (state.status !== 'PLAYING') return;
+      if (state.mode !== 'PLAYING') return;
 
-      // Update active power-up timers
-      if (state.widePaddleTimer > 0) {
-        state.widePaddleTimer -= dt;
-        if (state.widePaddleTimer <= 0) {
-          paddle.width = paddle.baseWidth;
-        }
+      // Power-up timers
+      if (state.wideTimer > 0) {
+        state.wideTimer -= dt;
+        if (state.wideTimer <= 0) paddle.w = paddle.baseW;
       }
-      if (state.fireballTimer > 0) {
-        state.fireballTimer -= dt;
-      }
-      if (state.shakeTimer > 0) {
-        state.shakeTimer -= dt;
+      if (state.slowTimer > 0) {
+        state.slowTimer -= dt;
       }
 
-      // Keyboard movement adjustment
-      if (state.keys.left) {
-        state.targetNormalizedX = Math.max(0, state.targetNormalizedX - dt * 1.15);
-      }
-      if (state.keys.right) {
-        state.targetNormalizedX = Math.min(1, state.targetNormalizedX + dt * 1.15);
-      }
+      // Keyboard control
+      if (state.keys.left) state.targetX = Math.max(0, state.targetX - dt * 1.25);
+      if (state.keys.right) state.targetX = Math.min(1, state.targetX + dt * 1.25);
 
-      // Exponential Moving Average (EMA) smoothing for silky-smooth hand tracking
-      const alpha = 1 - Math.pow(state.smoothingFactor, dt * 60);
-      state.smoothedNormalizedX += (state.targetNormalizedX - state.smoothedNormalizedX) * Math.max(0.08, Math.min(1, alpha));
+      // Smooth 60 FPS EMA interpolation so ~15 FPS MediaPipe feels butter-smooth
+      const lerpRate = 1 - Math.pow(0.0015, dt);
+      state.smoothX += (state.targetX - state.smoothX) * lerpRate;
 
-      // Update PiP tracking indicator bar
-      handTrackBar.style.left = `${(state.smoothedNormalizedX * 100).toFixed(1)}%`;
+      paddle.x = state.smoothX * (W - paddle.w);
 
-      // Map normalized position to paddle X inside playArea
-      const usableWidth = playArea.w - paddle.width;
-      paddle.x = playArea.x + state.smoothedNormalizedX * usableWidth;
+      // Ball movement
+      if (ball.stuck) {
+        ball.x = paddle.x + paddle.w / 2;
+        ball.y = paddle.y - ball.r - 1;
+      } else {
+        ball.x += ball.vx * dt;
+        ball.y += ball.vy * dt;
 
-      // Update Balls
-      for (let i = balls.length - 1; i >= 0; i--) {
-        const b = balls[i];
-
-        if (b.stuck) {
-          b.x = paddle.x + paddle.width / 2;
-          b.y = paddle.y - b.radius - 2;
-          b.trail = [];
-          continue;
+        // Walls
+        if (ball.x - ball.r < 0) {
+          ball.x = ball.r;
+          ball.vx = Math.abs(ball.vx);
+          Sound.beep(260, 0.04, 'sine', 0.06);
+        } else if (ball.x + ball.r > W) {
+          ball.x = W - ball.r;
+          ball.vx = -Math.abs(ball.vx);
+          Sound.beep(260, 0.04, 'sine', 0.06);
         }
 
-        // Save trail point
-        b.trail.push({ x: b.x, y: b.y });
-        if (b.trail.length > 10) b.trail.shift();
-
-        b.x += b.vx * dt;
-        b.y += b.vy * dt;
-
-        // Left & Right Wall Collisions
-        if (b.x - b.radius < playArea.x) {
-          b.x = playArea.x + b.radius;
-          b.vx = Math.abs(b.vx);
-          sfx.wallHit();
-        } else if (b.x + b.radius > playArea.x + playArea.w) {
-          b.x = playArea.x + playArea.w - b.radius;
-          b.vx = -Math.abs(b.vx);
-          sfx.wallHit();
+        // Ceiling
+        if (ball.y - ball.r < 0) {
+          ball.y = ball.r;
+          ball.vy = Math.abs(ball.vy);
+          Sound.beep(260, 0.04, 'sine', 0.06);
         }
 
-        // Top Ceiling Collision
-        if (b.y - b.radius < playArea.y) {
-          b.y = playArea.y + b.radius;
-          b.vy = Math.abs(b.vy);
-          sfx.wallHit();
-        }
-
-        // Paddle Collision
+        // Paddle bounce
         if (
-          b.vy > 0 &&
-          b.y + b.radius >= paddle.y &&
-          b.y - b.radius <= paddle.y + paddle.height &&
-          b.x + b.radius >= paddle.x &&
-          b.x - b.radius <= paddle.x + paddle.width
+          ball.vy > 0 &&
+          ball.y + ball.r >= paddle.y &&
+          ball.y - ball.r <= paddle.y + paddle.h &&
+          ball.x + ball.r >= paddle.x &&
+          ball.x - ball.r <= paddle.x + paddle.w
         ) {
-          // Calculate hit offset (-1 on far left, 0 in center, +1 on far right)
-          const hitOffset = (b.x - (paddle.x + paddle.width / 2)) / (paddle.width / 2);
-          const clampedOffset = Math.max(-0.92, Math.min(0.92, hitOffset));
-          const bounceAngle = clampedOffset * (Math.PI / 3); // Max 60 deg angle
+          const hitNorm = (ball.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2);
+          const clamped = Math.max(-0.9, Math.min(0.9, hitNorm));
+          const bounceAngle = clamped * (Math.PI / 3);
 
-          b.speed = Math.min(820, b.speed + 4);
-          b.vx = Math.sin(bounceAngle) * b.speed;
-          b.vy = -Math.cos(bounceAngle) * b.speed;
-          b.y = paddle.y - b.radius - 1;
+          ball.speed = Math.min(520, ball.speed + 4);
+          const effectiveSpeed = state.slowTimer > 0 ? ball.speed * 0.78 : ball.speed;
+          ball.vx = Math.sin(bounceAngle) * effectiveSpeed;
+          ball.vy = -Math.cos(bounceAngle) * effectiveSpeed;
+          ball.y = paddle.y - ball.r - 1;
 
-          sfx.paddleHit();
-          spawnParticles(b.x, paddle.y, '#22d3ee', 8);
+          Sound.beep(380, 0.06, 'triangle', 0.1);
         }
 
-        // Brick Collisions
-        for (let j = bricks.length - 1; j >= 0; j--) {
-          const br = bricks[j];
+        // Brick collisions
+        for (let i = bricks.length - 1; i >= 0; i--) {
+          const b = bricks[i];
           if (
-            b.x + b.radius > br.x &&
-            b.x - b.radius < br.x + br.w &&
-            b.y + b.radius > br.y &&
-            b.y - b.radius < br.y + br.h
+            ball.x + ball.r > b.x &&
+            ball.x - ball.r < b.x + b.w &&
+            ball.y + ball.r > b.y &&
+            ball.y - ball.r < b.y + b.h
           ) {
-            // Determine reflection axis unless Fireball is active
-            if (state.fireballTimer <= 0) {
-              const overlapLeft = b.x + b.radius - br.x;
-              const overlapRight = br.x + br.w - (b.x - b.radius);
-              const overlapTop = b.y + b.radius - br.y;
-              const overlapBottom = br.y + br.h - (b.y - b.radius);
-              const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
+            const overlapL = ball.x + ball.r - b.x;
+            const overlapR = b.x + b.w - (ball.x - ball.r);
+            const overlapT = ball.y + ball.r - b.y;
+            const overlapB = b.y + b.h - (ball.y - ball.r);
+            const minO = Math.min(overlapL, overlapR, overlapT, overlapB);
 
-              if (minOverlap === overlapLeft || minOverlap === overlapRight) {
-                b.vx = -b.vx;
-              } else {
-                b.vy = -b.vy;
-              }
+            if (minO === overlapL || minO === overlapR) {
+              ball.vx = -ball.vx;
+            } else {
+              ball.vy = -ball.vy;
             }
 
-            br.hp -= state.fireballTimer > 0 ? 4 : 1;
-            br.hitFlash = 0.12;
-            sfx.brickHit(br.hp);
+            b.hp -= 1;
+            if (b.hp <= 0) {
+              const col = BRICK_COLORS[0];
+              addSparks(b.x + b.w / 2, b.y + b.h / 2, col);
+              addScore(50);
+              Sound.beep(620, 0.07, 'square', 0.08);
 
-            if (br.hp <= 0) {
-              const theme = BRICK_THEMES[Math.min(br.maxHp - 1, BRICK_THEMES.length - 1)];
-              spawnParticles(br.x + br.w / 2, br.y + br.h / 2, theme.fill, 16);
-              maybeSpawnPowerup(br.x + br.w / 2, br.y + br.h / 2);
-              addScore(br.maxHp * 50);
-              bricks.splice(j, 1);
-              state.shakeTimer = 0.08;
+              // 20% powerup drop chance
+              if (Math.random() < 0.20) {
+                const spec = POWERUP_SPECS[Math.floor(Math.random() * POWERUP_SPECS.length)];
+                powerups.push({
+                  x: b.x + b.w / 2 - 14,
+                  y: b.y,
+                  w: 28,
+                  h: 14,
+                  vy: 140,
+                  ...spec
+                });
+              }
+              bricks.splice(i, 1);
             } else {
               addScore(20);
+              Sound.beep(440, 0.05, 'square', 0.06);
             }
-
-            // Only break one brick per frame unless Fireball is active
-            if (state.fireballTimer <= 0) break;
+            break;
           }
         }
 
-        // Bottom Out-of-Bounds Check
-        if (b.y - b.radius > height) {
-          balls.splice(i, 1);
+        // Bottom miss
+        if (ball.y - ball.r > H) {
+          state.lives -= 1;
+          updateHud();
+          if (state.lives <= 0) {
+            gameOver();
+            return;
+          } else {
+            Sound.beep(180, 0.2, 'sawtooth', 0.1);
+            state.wideTimer = 0;
+            state.slowTimer = 0;
+            paddle.w = paddle.baseW;
+            resetBall(true);
+          }
         }
       }
 
-      // Check if all balls lost
-      if (balls.length === 0) {
-        state.lives -= 1;
-        updateHUD();
-        if (state.lives <= 0) {
-          triggerGameOver();
-          return;
-        } else {
-          sfx.loseLife();
-          state.fireballTimer = 0;
-          state.widePaddleTimer = 0;
-          paddle.width = paddle.baseWidth;
-          balls = [createBall(true)];
-        }
-      }
-
-      // Check Level Complete
+      // Stage clear
       if (bricks.length === 0) {
-        sfx.levelClear();
         state.level += 1;
-        addScore(500);
-        updateHUD();
-        spawnFloatingText(playArea.x + playArea.w / 2, playArea.y + playArea.h / 2, `STAGE ${state.level}!`, '#34d399');
+        addScore(300);
+        Sound.beep(780, 0.15, 'triangle', 0.12);
         buildLevel(state.level);
-        balls = [createBall(true)];
+        resetBall(true);
       }
 
-      // Update Power-ups
+      // Powerups update
       for (let i = powerups.length - 1; i >= 0; i--) {
         const p = powerups[i];
         p.y += p.vy * dt;
 
-        // Check Paddle Catch
         if (
           p.y + p.h >= paddle.y &&
-          p.y <= paddle.y + paddle.height &&
-          p.x + p.w / 2 >= paddle.x &&
-          p.x - p.w / 2 <= paddle.x + paddle.width
+          p.y <= paddle.y + paddle.h &&
+          p.x + p.w >= paddle.x &&
+          p.x <= paddle.x + paddle.w
         ) {
-          applyPowerup(p);
+          Sound.beep(880, 0.1, 'triangle', 0.1);
+          addScore(100);
+          if (p.type === 'WIDE') {
+            state.wideTimer = 14;
+            paddle.w = Math.round(paddle.baseW * 1.5);
+          } else if (p.type === 'SLOW') {
+            state.slowTimer = 10;
+            ball.vx *= 0.8;
+            ball.vy *= 0.8;
+          } else if (p.type === 'LIFE') {
+            state.lives = Math.min(5, state.lives + 1);
+            updateHud();
+          }
           powerups.splice(i, 1);
           continue;
         }
 
-        if (p.y > height) {
-          powerups.splice(i, 1);
-        }
+        if (p.y > H) powerups.splice(i, 1);
       }
 
-      // Update Particles
-      for (let i = particles.length - 1; i >= 0; i--) {
-        const pt = particles[i];
-        pt.x += pt.vx * dt;
-        pt.y += pt.vy * dt;
-        pt.vy += 260 * dt; // subtle gravity
-        pt.life -= dt;
-        if (pt.life <= 0) particles.splice(i, 1);
+      // Sparks update
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const s = sparks[i];
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.life -= dt;
+        if (s.life <= 0) sparks.splice(i, 1);
       }
-
-      // Update Floating Texts
-      for (let i = floatingTexts.length - 1; i >= 0; i--) {
-        const ft = floatingTexts[i];
-        ft.y -= 42 * dt;
-        ft.life -= dt;
-        if (ft.life <= 0) floatingTexts.splice(i, 1);
-      }
-
-      // Update Brick hitFlash
-      bricks.forEach(br => {
-        if (br.hitFlash > 0) br.hitFlash -= dt;
-      });
     }
 
-    // ----------------------------------------------------------------------------
-    // 10. RENDERING PIPELINE (60 FPS Neon Canvas)
-    // ----------------------------------------------------------------------------
-    function drawRoundedRect(ctx, x, y, w, h, r) {
-      ctx.beginPath();
-      ctx.moveTo(x + r, y);
-      ctx.lineTo(x + w - r, y);
-      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-      ctx.lineTo(x + w, y + h - r);
-      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-      ctx.lineTo(x + r, y + h);
-      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-      ctx.lineTo(x, y + r);
-      ctx.quadraticCurveTo(x, y, x + r, y);
-      ctx.closePath();
-    }
-
+    // --------------------------------------------------------------------------
+    // 9. ULTRA-FAST FLAT RENDERING (Zero shadowBlur, Zero Gradients)
+    // --------------------------------------------------------------------------
     function render() {
-      ctx.save();
+      // Solid opaque background fill (faster than clearRect on alpha:false canvas)
+      ctx.fillStyle = '#060911';
+      ctx.fillRect(0, 0, W, H);
 
-      // Subtle screen shake on brick shatter
-      if (state.shakeTimer > 0) {
-        const mag = 4;
-        ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
-      }
-
-      // Clear background
-      ctx.clearRect(0, 0, width, height);
-
-      // Draw Playfield Boundary Frame & Subtle Grid
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.16)';
-      ctx.lineWidth = 2;
-      drawRoundedRect(ctx, playArea.x, playArea.y, playArea.w, playArea.h, 16);
-      ctx.stroke();
-
-      // Subtle vertical guide lines inside playfield
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.04)';
-      ctx.lineWidth = 1;
-      const gridStep = playArea.w / 8;
-      for (let gx = playArea.x + gridStep; gx < playArea.x + playArea.w; gx += gridStep) {
-        ctx.beginPath();
-        ctx.moveTo(gx, playArea.y);
-        ctx.lineTo(gx, playArea.y + playArea.h);
-        ctx.stroke();
-      }
+      // Subtle center guide line
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(W / 2 - 1, 0, 2, H);
 
       // Draw Bricks
-      bricks.forEach(br => {
-        const theme = BRICK_THEMES[Math.min(br.hp - 1, BRICK_THEMES.length - 1)];
-        ctx.save();
-        ctx.shadowColor = theme.glow;
-        ctx.shadowBlur = 12;
+      for (let i = 0; i < bricks.length; i++) {
+        const b = bricks[i];
+        ctx.fillStyle = BRICK_COLORS[Math.min(b.hp - 1, BRICK_COLORS.length - 1)];
+        ctx.fillRect(b.x, b.y, b.w, b.h);
 
-        ctx.fillStyle = br.hitFlash > 0 ? '#ffffff' : theme.fill;
-        drawRoundedRect(ctx, br.x, br.y, br.w, br.h, 6);
-        ctx.fill();
-
-        // Inner highlight bevel
-        ctx.strokeStyle = theme.border;
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-
-        // Multi-hit armor pips
-        if (br.hp > 1) {
-          ctx.fillStyle = 'rgba(255,255,255,0.75)';
-          for (let p = 0; p < br.hp; p++) {
-            ctx.beginPath();
-            ctx.arc(br.x + 10 + p * 8, br.y + br.h / 2, 2, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-        ctx.restore();
-      });
-
-      // Draw Falling Power-ups
-      powerups.forEach(p => {
-        ctx.save();
-        ctx.shadowColor = p.color;
-        ctx.shadowBlur = 14;
-        ctx.fillStyle = '#0f172a';
-        drawRoundedRect(ctx, p.x - p.w / 2, p.y, p.w, p.h, 9);
-        ctx.fill();
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        ctx.fillStyle = p.color;
-        ctx.font = 'bold 11px Orbitron, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(p.label, p.x, p.y + p.h / 2 + 1);
-        ctx.restore();
-      });
-
-      // Draw Paddle
-      ctx.save();
-      const paddleGlow = state.widePaddleTimer > 0 ? '#38bdf8' : '#06b6d4';
-      ctx.shadowColor = paddleGlow;
-      ctx.shadowBlur = 18;
-
-      const grad = ctx.createLinearGradient(paddle.x, paddle.y, paddle.x + paddle.width, paddle.y);
-      grad.addColorStop(0, '#0284c7');
-      grad.addColorStop(0.5, '#67e8f9');
-      grad.addColorStop(1, '#0284c7');
-
-      ctx.fillStyle = grad;
-      drawRoundedRect(ctx, paddle.x, paddle.y, paddle.width, paddle.height, 8);
-      ctx.fill();
-
-      // Center core highlight on paddle
-      ctx.fillStyle = '#ffffff';
-      drawRoundedRect(ctx, paddle.x + paddle.width * 0.35, paddle.y + 4, paddle.width * 0.3, 4, 2);
-      ctx.fill();
-      ctx.restore();
-
-      // Draw Prompt when ball is stuck to paddle
-      if (state.status === 'PLAYING' && balls.some(b => b.stuck)) {
-        ctx.save();
-        ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
-        ctx.font = '600 13px Inter, sans-serif';
-        ctx.textAlign = 'center';
-        const promptText = state.cameraActive && state.handDetected
-          ? 'PINCH / CLOSE FIST (or Space/Tap) TO LAUNCH'
-          : 'CLICK / TAP / SPACEBAR TO LAUNCH';
-        ctx.fillText(promptText, playArea.x + playArea.w / 2, paddle.y - 36);
-        ctx.restore();
+        // Crisp 1px top highlight
+        ctx.fillStyle = 'rgba(255,255,255,0.28)';
+        ctx.fillRect(b.x, b.y, b.w, 2);
       }
 
-      // Draw Balls & Motion Trails
-      const isFire = state.fireballTimer > 0;
-      balls.forEach(b => {
-        // Motion trail
-        b.trail.forEach((pt, idx) => {
-          const ratio = (idx + 1) / b.trail.length;
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, b.radius * ratio * 0.8, 0, Math.PI * 2);
-          ctx.fillStyle = isFire
-            ? `rgba(251, 191, 36, ${ratio * 0.35})`
-            : `rgba(34, 211, 238, ${ratio * 0.3})`;
-          ctx.fill();
-        });
+      // Draw Powerup Pills
+      ctx.font = 'bold 10px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < powerups.length; i++) {
+        const p = powerups[i];
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.fillStyle = '#060911';
+        ctx.fillText(p.label, p.x + p.w / 2, p.y + p.h / 2 + 1);
+      }
 
-        // Glowing Orb
-        ctx.save();
-        ctx.shadowColor = isFire ? '#f59e0b' : '#22d3ee';
-        ctx.shadowBlur = 16;
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
-        ctx.fillStyle = isFire ? '#fef08a' : '#ffffff';
-        ctx.fill();
-        ctx.restore();
-      });
+      // Draw Paddle
+      ctx.fillStyle = state.wideTimer > 0 ? '#7dd3fc' : '#38bdf8';
+      ctx.fillRect(paddle.x, paddle.y, paddle.w, paddle.h);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(paddle.x + paddle.w * 0.35, paddle.y + 3, paddle.w * 0.3, 3);
 
-      // Draw Particles
-      particles.forEach(pt => {
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
-        ctx.fillStyle = pt.color;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      });
+      // Draw Ball
+      ctx.fillStyle = state.slowTimer > 0 ? '#34d399' : '#ffffff';
+      ctx.beginPath();
+      ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
+      ctx.fill();
 
-      // Draw Floating Score Popups
-      floatingTexts.forEach(ft => {
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, ft.life);
-        ctx.fillStyle = ft.color;
-        ctx.font = 'bold 14px Orbitron, sans-serif';
+      // Draw Sparks (max 15 tiny rects)
+      for (let i = 0; i < sparks.length; i++) {
+        const s = sparks[i];
+        ctx.fillStyle = s.color;
+        ctx.fillRect(s.x - 2, s.y - 2, 4, 4);
+      }
+
+      // Launch Prompt
+      if (state.mode === 'PLAYING' && ball.stuck) {
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = 'bold 12px monospace';
         ctx.textAlign = 'center';
-        ctx.fillText(ft.text, ft.x, ft.y);
-        ctx.restore();
-      });
-
-      ctx.restore();
+        const hint = (state.camReady && state.handVisible)
+          ? 'PINCH / CLOSE FIST (or Space/Click) TO LAUNCH'
+          : 'CLICK / TAP / SPACEBAR TO LAUNCH';
+        ctx.fillText(hint, W / 2, paddle.y - 24);
+      }
     }
 
-    // ----------------------------------------------------------------------------
-    // 11. MAIN ANIMATION LOOP
-    // ----------------------------------------------------------------------------
+    // --------------------------------------------------------------------------
+    // 10. MAIN 60 FPS LOOP & FPS TELEMETRY
+    // --------------------------------------------------------------------------
     let lastTime = 0;
+    let gameFrames = 0;
+    let lastFpsTick = performance.now();
 
-    function gameLoop(timestamp) {
-      if (!lastTime) lastTime = timestamp;
-      const dt = Math.min(0.05, (timestamp - lastTime) / 1000);
-      lastTime = timestamp;
+    function loop(now) {
+      if (!lastTime) lastTime = now;
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
 
       update(dt);
       render();
 
-      requestAnimationFrame(gameLoop);
+      gameFrames++;
+      if (now - lastFpsTick >= 1000) {
+        hudGameFps.textContent = String(gameFrames);
+        gameFrames = 0;
+        lastFpsTick = now;
+      }
+
+      requestAnimationFrame(loop);
     }
 
-    // Start loop once window loads
     window.onload = function () {
       buildLevel(1);
-      balls = [createBall(true)];
-      updateHUD();
-      requestAnimationFrame(gameLoop);
+      resetBall(true);
+      updateHud();
+      requestAnimationFrame(loop);
     };
   </script>
 </body>
