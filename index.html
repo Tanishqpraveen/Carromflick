@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flick Carrom</title>
+<style>
+body{margin:0;background:#14161a;color:#eee;font-family:system-ui,sans-serif;display:flex;flex-wrap:wrap;gap:16px;justify-content:center;padding:16px}
+canvas#g{width:min(92vw,600px);height:auto;border-radius:8px}
+.side{width:320px;max-width:92vw}
+.cam{position:relative;width:320px;height:240px;transform:scaleX(-1);background:#000;border-radius:8px;overflow:hidden}
+.cam video,.cam canvas{position:absolute;inset:0;width:100%;height:100%}
+button{font:inherit;padding:10px 16px;border:0;border-radius:6px;background:#2f8fff;color:#fff;cursor:pointer;margin:10px 0}
+button:disabled{opacity:.5}
+#msg{min-height:3em;margin:6px 0}
+small{color:#9aa}
+</style></head><body>
+<canvas id="g" width="600" height="600"></canvas>
+<div class="side">
+<div class="cam"><video id="v" playsinline muted></video><canvas id="ov" width="320" height="240"></canvas></div>
+<button id="start">Start camera</button>
+<div id="score"></div><div id="msg"></div>
+<div id="spd"></div>
+<small>You = white coins (bottom). Computer = black coins (top). Queen = 3 pts.<br>
+Slide your hand left/right to move the striker, then flick your index finger upward-ish toward the coin you want to hit.<br>
+No camera? Arrow keys move, Space shoots. R restarts. [ and ] change flick sensitivity.</small>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script>
+const W=600,H=600,B=20,PR=26,PC=[[28,28],[W-28,28],[28,H-28],[W-28,H-28]];
+const cv=document.getElementById('g'),cx=cv.getContext('2d'),$=id=>document.getElementById(id);
+let coins,S,turn,phase,score,TH=3,popped=[],lastShot=null,handX=null,handOn=false,speed=0,flickCool=0,aiTimer=0,hist=[],ai=null,hands=null;
+const say=t=>$('msg').textContent=t;
+const mk=(x,y,r,t,m)=>({x,y,r,t,m,vx:0,vy:0});
+const bodies=()=>(S&&!S.dead?[S]:[]).concat(coins);
+function newStriker(){S=mk(300,turn==='p'?H-70:70,17,'s',1.6)}
+function reset(){
+ coins=[mk(300,300,13,'q',1)];
+ for(let i=0;i<8;i++){const a=i*Math.PI/4;coins.push(mk(300+36*Math.cos(a),300+36*Math.sin(a),13,i%2?'b':'w',1))}
+ score={p:0,c:0};turn='p';popped=[];lastShot=null;newStriker();begin();
+}
+function begin(){
+ if(turn==='c'){phase='ai';aiTimer=performance.now()+1000;aiPlan();say('Computer is thinking…')}
+ else{phase='aim';say('Your turn: slide your hand, then flick your finger.')}
+}
+function shoot(dx,dy,v){
+ const n=Math.hypot(dx,dy)||1;S.vx=dx/n*v;S.vy=dy/n*v;phase='moving';popped=[];
+ lastShot={x:S.x,y:S.y,dx:dx/n,dy:dy/n,t:performance.now()};
+}
+function step(dt){
+ const bs=bodies(),f=Math.exp(-1.4*dt);
+ for(const b of bs){
+  b.x+=b.vx*dt;b.y+=b.vy*dt;b.vx*=f;b.vy*=f;
+  if(b.x<B+b.r){b.x=B+b.r;b.vx=Math.abs(b.vx)*.8}
+  if(b.x>W-B-b.r){b.x=W-B-b.r;b.vx=-Math.abs(b.vx)*.8}
+  if(b.y<B+b.r){b.y=B+b.r;b.vy=Math.abs(b.vy)*.8}
+  if(b.y>H-B-b.r){b.y=H-B-b.r;b.vy=-Math.abs(b.vy)*.8}
+ }
+ for(let i=0;i<bs.length;i++)for(let j=i+1;j<bs.length;j++){
+  const a=bs[i],b=bs[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy),md=a.r+b.r;
+  if(d>=md||d===0)continue;
+  const nx=dx/d,ny=dy/d,im=1/a.m+1/b.m,ov=md-d;
+  a.x-=nx*ov*(1/a.m)/im;a.y-=ny*ov*(1/a.m)/im;b.x+=nx*ov*(1/b.m)/im;b.y+=ny*ov*(1/b.m)/im;
+  const vn=(b.vx-a.vx)*nx+(b.vy-a.vy)*ny;
+  if(vn<0){const j2=-(1.9)*vn/im;a.vx-=j2*nx/a.m;a.vy-=j2*ny/a.m;b.vx+=j2*nx/b.m;b.vy+=j2*ny/b.m}
+ }
+ for(const b of bs)if(PC.some(p=>Math.hypot(b.x-p[0],b.y-p[1])<PR)){b.dead=true;b.vx=b.vy=0;if(b!==S)popped.push(b)}
+ coins=coins.filter(c=>!c.dead);
+}
+function resolve(){
+ for(const b of bodies())b.vx=b.vy=0;
+ const me=turn==='p'?'w':'b';let keep=false;
+ for(const c of popped){
+  if(c.t==='q'){score[turn]+=3;keep=true}
+  else{score[c.t==='w'?'p':'c']++;if(c.t===me)keep=true}
+ }
+ if(S.dead)keep=false;
+ popped=[];
+ if(!coins.some(c=>c.t==='w')||!coins.some(c=>c.t==='b')){
+  phase='over';say(`Game over: ${score.p>score.c?'You win!':score.p<score.c?'Computer wins.':'Draw.'} (${score.p} to ${score.c}). Press R to play again.`);return;
+ }
+ if(!keep)turn=turn==='p'?'c':'p';
+ newStriker();begin();
+}
+function aiPlan(){
+ let best=null;
+ for(const c of coins){if(c.t==='w')continue;
+  for(const p of PC){
+   const d=Math.hypot(p[0]-c.x,p[1]-c.y),ux=(p[0]-c.x)/d,uy=(p[1]-c.y)/d,gx=c.x-ux*30,gy=c.y-uy*30;
+   for(let x=90;x<=W-90;x+=15){
+    const vx=gx-x,vy=gy-70;if(vy<=5)continue;
+    const l=Math.hypot(vx,vy),cs=(vx*ux+vy*uy)/l;if(cs<.35)continue;
+    const sc=cs-d/1500-l/3000;if(!best||sc>best.sc)best={sc,x,gx,gy,d,l};
+   }}}
+ if(!best){const c=coins[Math.floor(Math.random()*coins.length)];best={x:300,gx:c.x,gy:c.y,d:300,l:300}}
+ S.x=best.x;const a=Math.atan2(best.gy-70,best.gx-best.x)+(Math.random()-.5)*.08;
+ ai={dx:Math.cos(a),dy:Math.sin(a),v:Math.min(1300,450+best.l+best.d*.9)};
+}
+function onResults(r){
+ const oc=$('ov').getContext('2d');oc.clearRect(0,0,320,240);
+ const lm=r.multiHandLandmarks&&r.multiHandLandmarks[0];
+ handOn=!!lm;if(!lm){hist=[];return}
+ oc.fillStyle='#0f0';for(const p of lm)oc.fillRect(p.x*320-2,p.y*240-2,4,4);
+ const sz=Math.hypot((lm[0].x-lm[9].x)*640,(lm[0].y-lm[9].y)*480)||1;
+ handX=1-lm[9].x;
+ const t=performance.now(),rx=-(lm[8].x-lm[5].x)*640/sz,ry=(lm[8].y-lm[5].y)*480/sz;
+ hist.push({t,rx,ry});while(hist.length&&t-hist[0].t>130)hist.shift();
+ const a=hist[0],dt=(t-a.t)/1000;if(dt<.03)return;
+ const vx=(rx-a.rx)/dt,vy=(ry-a.ry)/dt;speed=Math.hypot(vx,vy);
+ if(speed>TH&&phase==='aim'&&turn==='p'&&t>flickCool){
+  if(vy>-.25*speed)return;
+  flickCool=t+700;shoot(vx,vy,Math.min(1400,350+speed*110));hist=[];
+ }
+}
+$('start').onclick=async()=>{
+ $('start').disabled=true;say('Starting camera and hand model (first load takes a few seconds)…');
+ try{
+  const v=$('v'),st=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});
+  v.srcObject=st;await v.play();
+  hands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`});
+  hands.setOptions({maxNumHands:1,modelComplexity:1,minDetectionConfidence:.6,minTrackingConfidence:.5});
+  hands.onResults(onResults);await hands.initialize();
+  begin();
+  (async function lp(){if(v.readyState>=2)await hands.send({image:v});requestAnimationFrame(lp)})();
+ }catch(e){say('Camera/model error: '+e.message+' (arrow keys + Space still work)');$('start').disabled=false}
+};
+addEventListener('keydown',e=>{
+ if(e.key==='r'||e.key==='R')reset();
+ if(e.key===']')TH+=.5;if(e.key==='[')TH=Math.max(1,TH-.5);
+ if(phase==='aim'&&turn==='p'){
+  if(e.key==='ArrowLeft')S.x=Math.max(90,S.x-15);
+  if(e.key==='ArrowRight')S.x=Math.min(W-90,S.x+15);
+  if(e.key===' '){e.preventDefault();shoot(0,-1,900)}
+ }
+});
+function disc(c,col){cx.beginPath();cx.arc(c.x,c.y,c.r,0,7);cx.fillStyle=col;cx.fill();cx.strokeStyle='#0006';cx.lineWidth=2;cx.stroke()}
+function draw(now){
+ cx.fillStyle='#5a3a1c';cx.fillRect(0,0,W,H);
+ cx.fillStyle='#e8c88a';cx.fillRect(B,B,W-2*B,H-2*B);
+ cx.strokeStyle='#8b5a2b';cx.lineWidth=2;
+ cx.beginPath();cx.arc(300,300,50,0,7);cx.stroke();
+ for(const y of[70,H-70]){cx.beginPath();cx.moveTo(90,y);cx.lineTo(W-90,y);cx.stroke()}
+ cx.fillStyle='#111';for(const p of PC){cx.beginPath();cx.arc(p[0],p[1],PR,0,7);cx.fill()}
+ for(const c of coins)disc(c,c.t==='w'?'#f6efe0':c.t==='b'?'#222':'#c0392b');
+ if(!S.dead)disc(S,'#2f8fff');
+ if(lastShot&&now-lastShot.t<1500){
+  cx.globalAlpha=1-(now-lastShot.t)/1500;cx.strokeStyle='#2f8fff';cx.lineWidth=3;
+  cx.beginPath();cx.moveTo(lastShot.x,lastShot.y);cx.lineTo(lastShot.x+lastShot.dx*160,lastShot.y+lastShot.dy*160);cx.stroke();cx.globalAlpha=1;
+ }
+ $('score').textContent=`You ${score.p}  |  Computer ${score.c}`;
+ $('spd').textContent=`Flick speed ${speed.toFixed(1)} / needed ${TH.toFixed(1)}${hands&&!handOn?'  (show your hand)':''}`;
+}
+let last=performance.now(),acc=0;
+function frame(now){
+ const dt=Math.min(.05,(now-last)/1000);last=now;speed*=.95;
+ if(phase==='aim'&&turn==='p'&&handOn&&handX!==null&&speed<TH*.6){
+  const tx=90+Math.min(1,Math.max(0,(handX-.2)/.6))*(W-180);S.x+=(tx-S.x)*.25;
+ }
+ if(phase==='ai'&&now>aiTimer)shoot(ai.dx,ai.dy,ai.v);
+ if(phase==='moving'){
+  acc+=dt;while(acc>=1/240){step(1/240);acc-=1/240}
+  if(bodies().every(b=>Math.hypot(b.vx,b.vy)<8))resolve();
+ }
+ draw(now);requestAnimationFrame(frame);
+}
+reset();requestAnimationFrame(frame);
+</script></body></html>
