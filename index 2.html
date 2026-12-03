@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flick Carrom</title>
+<style>
+body{margin:0;background:#14161a;color:#eee;font-family:system-ui,sans-serif;display:flex;flex-wrap:wrap;gap:16px;justify-content:center;padding:16px}
+canvas#board{width:min(92vw,600px);height:auto;border-radius:8px}
+.side{width:320px;max-width:92vw}
+.cam{position:relative;width:320px;height:240px;background:#000;border-radius:8px;overflow:hidden}
+.cam.mirror{transform:scaleX(-1)}
+.cam video,.cam canvas{position:absolute;inset:0;width:100%;height:100%}
+button{font:inherit;padding:10px 16px;border:0;border-radius:6px;background:#2f8fff;color:#fff;cursor:pointer;margin:10px 0}
+button:disabled{opacity:.5}
+label{display:block;margin:8px 0;font-size:14px}
+input[type=range]{width:100%}
+.meter{height:10px;background:#2a2e35;border-radius:5px;position:relative;margin:6px 0}
+.meter i{position:absolute;left:0;top:0;bottom:0;background:#3ecf8e;border-radius:5px;width:0}
+.meter b{position:absolute;top:-3px;bottom:-3px;width:2px;background:#ff5d5d}
+#msg{min-height:3em;margin:8px 0}
+small{color:#9aa;line-height:1.5}
+</style></head><body>
+<canvas id="board" width="600" height="600"></canvas>
+<div class="side">
+ <div class="cam" id="cam"><video id="video" playsinline muted autoplay></video><canvas id="overlay" width="320" height="240"></canvas></div>
+ <button id="start">Start camera</button>
+ <div id="score"></div>
+ <div id="msg"></div>
+ <div id="handStatus"></div>
+ <div class="meter"><i id="meterFill"></i><b id="meterMark"></b></div>
+ <small id="meterLabel">Flick speed (green) must pass the red line</small>
+ <label>Flick sensitivity: <span id="sensVal">6</span>
+  <input type="range" id="sens" min="1" max="10" step="0.5" value="6"></label>
+ <label><input type="checkbox" id="mirror"> Mirror camera view (tick if the striker moves the wrong way)</label>
+ <div id="power"></div>
+ <small>Point your index finger where you want the striker to go. The dashed line shows the path.
+ Then flick your finger outward quickly to shoot. Faster flick = harder shot.<br>
+ Keyboard backup: arrows move, A/D rotate aim, Space shoots, R restarts.</small>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script>
+"use strict";
+/* ================= CONFIG ================= */
+const CFG = {
+  W: 600, H: 600, WALL: 20, POCKET_R: 26, FRICTION: 1.4, WALL_BOUNCE: 0.8, COIN_BOUNCE: 0.9,
+  STRIKER_R: 17, COIN_R: 13, BASE_MARGIN: 70, SLIDE_MIN: 90,
+  MAX_ANGLE: 1.4,            // max aim angle from straight up (radians, ~80 degrees)
+  MODEL_COMPLEXITY: 0,       // 0 = fast (good for Raspberry Pi), 1 = more accurate
+  MIN_POWER: 350, MAX_POWER: 1400
+};
+const PADDING = 28;
+const POCKETS = [[PADDING,PADDING],[CFG.W-PADDING,PADDING],[PADDING,CFG.H-PADDING],[CFG.W-PADDING,CFG.H-PADDING]];
+const $ = id => document.getElementById(id);
+const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
+const say = t => { $('msg').textContent = t; };
+
+/* ================= GAME STATE ================= */
+const game = { coins: [], striker: null, turn: 'p', phase: 'aim', score: {p:0,c:0},
+               popped: [], lastShot: null, aiPlan: null, aiTime: 0, aim: 0 };
+
+const makeBody = (x,y,r,type,mass) => ({x,y,r,type,m:mass,vx:0,vy:0});
+const bodies = () => (game.striker && !game.striker.dead ? [game.striker] : []).concat(game.coins);
+
+function newStriker() {
+  game.striker = makeBody(CFG.W/2, game.turn==='p' ? CFG.H-CFG.BASE_MARGIN : CFG.BASE_MARGIN, CFG.STRIKER_R, 's', 1.6);
+}
+function resetGame() {
+  const c = CFG.W/2, coins = [makeBody(c,c,CFG.COIN_R,'q',1)];
+  for (let i=0;i<8;i++) { const a=i*Math.PI/4; coins.push(makeBody(c+36*Math.cos(a), c+36*Math.sin(a), CFG.COIN_R, i%2?'b':'w', 1)); }
+  Object.assign(game, { coins, turn:'p', score:{p:0,c:0}, popped:[], lastShot:null, aim:0 });
+  newStriker(); beginTurn();
+}
+function beginTurn() {
+  if (game.turn === 'c') { game.phase='ai'; game.aiTime=performance.now()+1000; planAI(); say('Computer is thinking...'); }
+  else { game.phase='aim'; say('Your turn: point your finger, then flick.'); }
+}
+function shoot(dx,dy,v) {
+  const s=game.striker, n=Math.hypot(dx,dy)||1;
+  s.vx=dx/n*v; s.vy=dy/n*v; game.phase='moving'; game.popped=[];
+  game.lastShot={x:s.x,y:s.y,dx:dx/n,dy:dy/n,v,t:performance.now()};
+}
+
+/* ================= PHYSICS ================= */
+function stepPhysics(dt) {
+  const bs = bodies(), f = Math.exp(-CFG.FRICTION*dt), lo = CFG.WALL, hi = (r) => CFG.W-CFG.WALL-r;
+  for (const b of bs) {
+    b.x+=b.vx*dt; b.y+=b.vy*dt; b.vx*=f; b.vy*=f;
+    if (b.x<lo+b.r){b.x=lo+b.r;b.vx= Math.abs(b.vx)*CFG.WALL_BOUNCE}
+    if (b.x>hi(b.r)){b.x=hi(b.r);b.vx=-Math.abs(b.vx)*CFG.WALL_BOUNCE}
+    if (b.y<lo+b.r){b.y=lo+b.r;b.vy= Math.abs(b.vy)*CFG.WALL_BOUNCE}
+    if (b.y>hi(b.r)){b.y=hi(b.r);b.vy=-Math.abs(b.vy)*CFG.WALL_BOUNCE}
+  }
+  for (let i=0;i<bs.length;i++) for (let j=i+1;j<bs.length;j++) collide(bs[i],bs[j]);
+  for (const b of bs) if (POCKETS.some(p=>Math.hypot(b.x-p[0],b.y-p[1])<CFG.POCKET_R)) {
+    b.dead=true; b.vx=b.vy=0; if (b!==game.striker) game.popped.push(b);
+  }
+  game.coins = game.coins.filter(c=>!c.dead);
+}
+function collide(a,b) {
+  const dx=b.x-a.x, dy=b.y-a.y, d=Math.hypot(dx,dy), md=a.r+b.r;
+  if (d>=md || d===0) return;
+  const nx=dx/d, ny=dy/d, im=1/a.m+1/b.m, push=md-d;
+  a.x-=nx*push/a.m/im; a.y-=ny*push/a.m/im; b.x+=nx*push/b.m/im; b.y+=ny*push/b.m/im;
+  const vn=(b.vx-a.vx)*nx+(b.vy-a.vy)*ny;
+  if (vn<0) { const j=-(1+CFG.COIN_BOUNCE)*vn/im; a.vx-=j*nx/a.m; a.vy-=j*ny/a.m; b.vx+=j*nx/b.m; b.vy+=j*ny/b.m; }
+}
+function resolveTurn() {
+  for (const b of bodies()) b.vx=b.vy=0;
+  const mine = game.turn==='p' ? 'w' : 'b'; let keep=false;
+  for (const c of game.popped) {
+    if (c.type==='q') { game.score[game.turn]+=3; keep=true; }
+    else { game.score[c.type==='w'?'p':'c']++; if (c.type===mine) keep=true; }
+  }
+  if (game.striker.dead) keep=false;
+  game.popped=[];
+  if (!game.coins.some(c=>c.type==='w') || !game.coins.some(c=>c.type==='b')) {
+    game.phase='over'; const {p,c}=game.score;
+    say(`Game over: ${p>c?'You win!':p<c?'Computer wins.':'Draw.'} (${p} to ${c}). Press R to play again.`); return;
+  }
+  if (!keep) game.turn = game.turn==='p' ? 'c' : 'p';
+  newStriker(); beginTurn();
+}
+
+/* ================= COMPUTER PLAYER ================= */
+function planAI() {
+  const baseY=CFG.BASE_MARGIN, reach=CFG.STRIKER_R+CFG.COIN_R; let best=null;
+  for (const c of game.coins) { if (c.type==='w') continue;
+    for (const p of POCKETS) {
+      const d=Math.hypot(p[0]-c.x,p[1]-c.y), ux=(p[0]-c.x)/d, uy=(p[1]-c.y)/d, gx=c.x-ux*reach, gy=c.y-uy*reach;
+      for (let x=CFG.SLIDE_MIN; x<=CFG.W-CFG.SLIDE_MIN; x+=15) {
+        const vx=gx-x, vy=gy-baseY; if (vy<=5) continue;
+        const l=Math.hypot(vx,vy), cs=(vx*ux+vy*uy)/l; if (cs<.35) continue;
+        const score=cs-d/1500-l/3000; if (!best||score>best.score) best={score,x,gx,gy,d,l};
+      }}}
+  if (!best) { const c=game.coins[Math.floor(Math.random()*game.coins.length)]; best={x:CFG.W/2,gx:c.x,gy:c.y,d:300,l:300}; }
+  game.striker.x=best.x;
+  const a=Math.atan2(best.gy-baseY,best.gx-best.x)+(Math.random()-.5)*.08;
+  game.aiPlan={dx:Math.cos(a),dy:Math.sin(a),v:Math.min(1300,450+best.l+best.d*.9)};
+}
+
+/* ================= AIM PROJECTION ================= */
+// Follows the striker along the aim direction, bouncing off walls (2 times), stopping at the first coin hit.
+function projectAim() {
+  const s=game.striker, lo=CFG.WALL+s.r, hi=CFG.W-CFG.WALL-s.r;
+  let x=s.x, y=s.y, dx=Math.sin(game.aim), dy=-Math.cos(game.aim), hit=null; const pts=[{x,y}];
+  for (let bounce=0; bounce<=2 && !hit; bounce++) {
+    let tc=Infinity, target=null;
+    for (const c of game.coins) {
+      const ox=c.x-x, oy=c.y-y, R=s.r+c.r, along=ox*dx+oy*dy; if (along<=0) continue;
+      const d2=ox*ox+oy*oy-along*along; if (d2>=R*R) continue;
+      const t=along-Math.sqrt(R*R-d2); if (t>=0 && t<tc) { tc=t; target=c; }
+    }
+    let tw=Infinity;
+    if (dx>1e-6) tw=Math.min(tw,(hi-x)/dx); else if (dx<-1e-6) tw=Math.min(tw,(lo-x)/dx);
+    if (dy>1e-6) tw=Math.min(tw,(hi-y)/dy); else if (dy<-1e-6) tw=Math.min(tw,(lo-y)/dy);
+    if (target && tc<=tw) { x+=dx*tc; y+=dy*tc; pts.push({x,y}); hit={coin:target,x,y}; }
+    else { x+=dx*tw; y+=dy*tw; pts.push({x,y});
+      if (Math.abs(x-lo)<.01||Math.abs(x-hi)<.01) dx=-dx;
+      if (Math.abs(y-lo)<.01||Math.abs(y-hi)<.01) dy=-dy; }
+  }
+  return {pts,hit};
+}
+
+/* ================= HAND INPUT ================= */
+const hand = { seen:false, x:null };
+const flick = { on:false, t0:0, peak:0, dx:0, dy:0, cooldown:0 };
+let prev=null, speed=0, mirror=false, handsModel=null;
+const startSpeed = () => 7 - 0.5*parseFloat($('sens').value);   // hand-sizes per second needed to start a flick
+const calmSpeed  = () => startSpeed()*0.6;
+const endSpeed   = () => startSpeed()*0.4;
+
+// rx, ry = fingertip minus knuckle, in hand-sizes, in board orientation (x right, y down).
+function trackFlick(rx,ry,t) {
+  if (!prev) { prev={rx,ry,t}; return; }
+  const dt=(t-prev.t)/1000; if (dt<=0.005) return;
+  const dx=rx-prev.rx, dy=ry-prev.ry; prev={rx,ry,t};
+  speed=Math.hypot(dx,dy)/dt;
+  if (dt>0.25) { flick.on=false; return; }                      // tracking gap: start over
+  if (!flick.on) {
+    if (speed>=startSpeed()) Object.assign(flick,{on:true,t0:t-dt*1000,peak:speed,dx,dy});
+    return;
+  }
+  flick.peak=Math.max(flick.peak,speed); flick.dx+=dx; flick.dy+=dy;
+  if (speed<endSpeed() || t-flick.t0>300) finishFlick(t);
+}
+function finishFlick(t) {
+  flick.on=false;
+  if (game.phase!=='aim' || game.turn!=='p' || t<flick.cooldown) return;
+  const travel=Math.hypot(flick.dx,flick.dy); if (travel<0.2) return;
+  const ax=Math.sin(game.aim), ay=-Math.cos(game.aim);
+  if ((flick.dx*ax+flick.dy*ay)/travel < -0.2) { say('That flick went backwards. Flick OUTWARD along your pointing finger.'); return; }
+  flick.cooldown=t+800;
+  const v=clamp(300+flick.peak*100, CFG.MIN_POWER, CFG.MAX_POWER);
+  $('power').textContent=`Shot power: ${Math.round((v-CFG.MIN_POWER)/(CFG.MAX_POWER-CFG.MIN_POWER)*100)}%`;
+  shoot(ax,ay,v);
+}
+// Aim follows where the finger points, but only while calm, so the flick itself cannot twist the aim.
+function updateAim(rx,ry) {
+  const len=Math.hypot(rx,ry);
+  if (len<0.25 || -ry<0.17*len) return;       // too short/foreshortened, or pointing down: keep last aim
+  const a=clamp(Math.atan2(rx,-ry),-CFG.MAX_ANGLE,CFG.MAX_ANGLE);
+  game.aim+=(a-game.aim)*0.35;
+}
+function onHandResults(r) {
+  const lm=r.multiHandLandmarks && r.multiHandLandmarks[0];
+  drawOverlay(lm);
+  if (!lm) { hand.seen=false; prev=null; flick.on=false; return; }
+  hand.seen=true;
+  const video=$('video'), vw=video.videoWidth||640, vh=video.videoHeight||480, sgn=mirror?-1:1;
+  const size=Math.hypot((lm[0].x-lm[9].x)*vw,(lm[0].y-lm[9].y)*vh)||1;
+  const rx=sgn*(lm[8].x-lm[5].x)*vw/size, ry=(lm[8].y-lm[5].y)*vh/size;
+  trackFlick(rx,ry,performance.now());
+  if (!flick.on && speed<calmSpeed()) { updateAim(rx,ry); hand.x=mirror?1-lm[9].x:lm[9].x; }
+}
+function drawOverlay(lm) {
+  const c=$('overlay'), g=c.getContext('2d'); g.clearRect(0,0,c.width,c.height); if (!lm) return;
+  g.fillStyle='#0f0'; for (const p of lm) g.fillRect(p.x*c.width-2,p.y*c.height-2,4,4);
+  g.strokeStyle='#ff0'; g.lineWidth=3; g.beginPath();
+  g.moveTo(lm[5].x*c.width,lm[5].y*c.height); g.lineTo(lm[8].x*c.width,lm[8].y*c.height); g.stroke();
+}
+async function startCamera() {
+  const btn=$('start'), video=$('video'); btn.disabled=true; say('Starting camera and hand model (first load takes a few seconds)...');
+  try {
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});
+    await video.play();
+    handsModel=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`});
+    handsModel.setOptions({maxNumHands:1,modelComplexity:CFG.MODEL_COMPLEXITY,minDetectionConfidence:.6,minTrackingConfidence:.5});
+    handsModel.onResults(onHandResults); await handsModel.initialize();
+    say('Camera ready. Hold up your hand.');
+    (async function loop(){ if (video.readyState>=2) await handsModel.send({image:video}); requestAnimationFrame(loop); })();
+  } catch (e) { say('Camera/model error: '+e.message+' (keyboard still works)'); btn.disabled=false; }
+}
+
+/* ================= RENDERING ================= */
+const ctx=$('board').getContext('2d');
+function disc(c,col){ ctx.beginPath(); ctx.arc(c.x,c.y,c.r,0,7); ctx.fillStyle=col; ctx.fill(); ctx.strokeStyle='#0006'; ctx.lineWidth=2; ctx.stroke(); }
+function drawBoard() {
+  const {W,H,WALL,BASE_MARGIN}=CFG;
+  ctx.fillStyle='#5a3a1c'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#e8c88a'; ctx.fillRect(WALL,WALL,W-2*WALL,H-2*WALL);
+  ctx.strokeStyle='#8b5a2b'; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(W/2,H/2,50,0,7); ctx.stroke();
+  for (const y of [BASE_MARGIN,H-BASE_MARGIN]) { ctx.beginPath(); ctx.moveTo(CFG.SLIDE_MIN,y); ctx.lineTo(W-CFG.SLIDE_MIN,y); ctx.stroke(); }
+  ctx.fillStyle='#111'; for (const p of POCKETS) { ctx.beginPath(); ctx.arc(p[0],p[1],CFG.POCKET_R,0,7); ctx.fill(); }
+  for (const c of game.coins) disc(c, c.type==='w'?'#f6efe0':c.type==='b'?'#222':'#c0392b');
+  if (!game.striker.dead) disc(game.striker,'#2f8fff');
+}
+function drawProjection() {
+  const {pts,hit}=projectAim();
+  ctx.save(); ctx.setLineDash([10,8]); ctx.strokeStyle='#1565c0'; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.moveTo(pts[0].x,pts[0].y); for (const p of pts.slice(1)) ctx.lineTo(p.x,p.y); ctx.stroke(); ctx.restore();
+  if (!hit) return;
+  ctx.beginPath(); ctx.arc(hit.x,hit.y,CFG.STRIKER_R,0,7); ctx.strokeStyle='#1565c0'; ctx.lineWidth=2; ctx.stroke();   // ghost striker
+  ctx.beginPath(); ctx.arc(hit.coin.x,hit.coin.y,hit.coin.r+4,0,7); ctx.strokeStyle='#ff3d3d'; ctx.lineWidth=3; ctx.stroke(); // target ring
+  const dx=hit.coin.x-hit.x, dy=hit.coin.y-hit.y, n=Math.hypot(dx,dy)||1;
+  ctx.strokeStyle='#ff3d3d'; ctx.lineWidth=3; ctx.beginPath(); ctx.moveTo(hit.coin.x,hit.coin.y); ctx.lineTo(hit.coin.x+dx/n*80,hit.coin.y+dy/n*80); ctx.stroke();
+}
+function drawLastShot(now) {
+  const s=game.lastShot; if (!s || now-s.t>1500) return;
+  ctx.globalAlpha=1-(now-s.t)/1500; ctx.strokeStyle='#2f8fff'; ctx.lineWidth=2+s.v/400;
+  ctx.beginPath(); ctx.moveTo(s.x,s.y); ctx.lineTo(s.x+s.dx*160,s.y+s.dy*160); ctx.stroke(); ctx.globalAlpha=1;
+}
+function updatePanel() {
+  $('score').textContent=`You ${game.score.p}  |  Computer ${game.score.c}`;
+  const need=startSpeed();
+  $('meterFill').style.width=Math.min(100,speed/(need*1.6)*100)+'%';
+  $('meterMark').style.left=(need/(need*1.6)*100)+'%';
+  $('handStatus').textContent=handsModel ? (hand.seen?'Hand detected':'No hand detected: raise your hand into the video') : '';
+  $('sensVal').textContent=$('sens').value;
+}
+
+/* ================= MAIN LOOP ================= */
+let lastTime=performance.now(), acc=0;
+function frame(now) {
+  const dt=Math.min(.05,(now-lastTime)/1000); lastTime=now; speed*=0.95;
+  const myAim = game.phase==='aim' && game.turn==='p';
+  if (myAim && hand.seen && hand.x!==null && !flick.on) {
+    const target=CFG.SLIDE_MIN+clamp((hand.x-.15)/.7,0,1)*(CFG.W-2*CFG.SLIDE_MIN);
+    game.striker.x+=(target-game.striker.x)*.3;
+  }
+  if (game.phase==='ai' && now>game.aiTime) shoot(game.aiPlan.dx,game.aiPlan.dy,game.aiPlan.v);
+  if (game.phase==='moving') {
+    acc+=dt; while (acc>=1/240) { stepPhysics(1/240); acc-=1/240; }
+    if (bodies().every(b=>Math.hypot(b.vx,b.vy)<8)) resolveTurn();
+  }
+  drawBoard(); if (myAim) drawProjection(); drawLastShot(now); updatePanel();
+  requestAnimationFrame(frame);
+}
+
+/* ================= EVENTS ================= */
+$('start').onclick=startCamera;
+$('mirror').onchange=e=>{ mirror=e.target.checked; $('cam').classList.toggle('mirror',mirror); prev=null; flick.on=false; };
+addEventListener('keydown',e=>{
+  if (e.key==='r'||e.key==='R') return resetGame();
+  if (game.phase!=='aim'||game.turn!=='p') return;
+  const s=game.striker;
+  if (e.key==='ArrowLeft') s.x=Math.max(CFG.SLIDE_MIN,s.x-15);
+  if (e.key==='ArrowRight') s.x=Math.min(CFG.W-CFG.SLIDE_MIN,s.x+15);
+  if (e.key==='a'||e.key==='A') game.aim=Math.max(-CFG.MAX_ANGLE,game.aim-.05);
+  if (e.key==='d'||e.key==='D') game.aim=Math.min(CFG.MAX_ANGLE,game.aim+.05);
+  if (e.key===' ') { e.preventDefault(); shoot(Math.sin(game.aim),-Math.cos(game.aim),900); }
+});
+resetGame(); requestAnimationFrame(frame);
+</script></body></html>
