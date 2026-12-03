@@ -1,164 +1,188 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Flick Carrom</title>
+<title>Hand Bounce</title>
 <style>
-body{margin:0;background:#14161a;color:#eee;font-family:system-ui,sans-serif;display:flex;flex-wrap:wrap;gap:16px;justify-content:center;padding:16px}
-canvas#g{width:min(92vw,600px);height:auto;border-radius:8px}
+body{margin:0;background:#101319;color:#eee;font-family:system-ui,sans-serif;display:flex;flex-wrap:wrap;gap:16px;justify-content:center;padding:16px}
+canvas#game{height:min(90vh,640px);width:auto;max-width:92vw;border-radius:10px;cursor:pointer}
 .side{width:320px;max-width:92vw}
-.cam{position:relative;width:320px;height:240px;transform:scaleX(-1);background:#000;border-radius:8px;overflow:hidden}
+.cam{position:relative;width:320px;height:240px;background:#000;border-radius:8px;overflow:hidden}
+.cam.mirror{transform:scaleX(-1)}
 .cam video,.cam canvas{position:absolute;inset:0;width:100%;height:100%}
 button{font:inherit;padding:10px 16px;border:0;border-radius:6px;background:#2f8fff;color:#fff;cursor:pointer;margin:10px 0}
 button:disabled{opacity:.5}
-#msg{min-height:3em;margin:6px 0}
-small{color:#9aa}
+label{display:block;margin:8px 0;font-size:14px}
+#msg{min-height:2.5em;margin:8px 0}
+small{color:#9aa;line-height:1.5}
 </style></head><body>
-<canvas id="g" width="600" height="600"></canvas>
+<canvas id="game" width="420" height="640"></canvas>
 <div class="side">
-<div class="cam"><video id="v" playsinline muted></video><canvas id="ov" width="320" height="240"></canvas></div>
-<button id="start">Start camera</button>
-<div id="score"></div><div id="msg"></div>
-<div id="spd"></div>
-<small>You = white coins (bottom). Computer = black coins (top). Queen = 3 pts.<br>
-Slide your hand left/right to move the striker, then flick your index finger upward-ish toward the coin you want to hit.<br>
-No camera? Arrow keys move, Space shoots. R restarts. [ and ] change flick sensitivity.</small>
+ <div class="cam" id="cam"><video id="video" playsinline muted autoplay></video><canvas id="overlay" width="320" height="240"></canvas></div>
+ <button id="start">Start camera</button>
+ <div id="msg">Click the game or press Space to play.</div>
+ <div id="handStatus"></div>
+ <label><input type="checkbox" id="mirror"> Mirror camera view (tick if the platform moves the wrong way)</label>
+ <small>Move your hand left and right to slide the pink platform under the ball.
+ Land on floating platforms, grab coins, and don't let the ball fall off the bottom.<br>
+ Keyboard backup: Left/Right arrows or A/D. Space or click to start and restart.</small>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
 <script>
-const W=600,H=600,B=20,PR=26,PC=[[28,28],[W-28,28],[28,H-28],[W-28,H-28]];
-const cv=document.getElementById('g'),cx=cv.getContext('2d'),$=id=>document.getElementById(id);
-let coins,S,turn,phase,score,TH=3,popped=[],lastShot=null,handX=null,handOn=false,speed=0,flickCool=0,aiTimer=0,hist=[],ai=null,hands=null;
-const say=t=>$('msg').textContent=t;
-const mk=(x,y,r,t,m)=>({x,y,r,t,m,vx:0,vy:0});
-const bodies=()=>(S&&!S.dead?[S]:[]).concat(coins);
-function newStriker(){S=mk(300,turn==='p'?H-70:70,17,'s',1.6)}
-function reset(){
- coins=[mk(300,300,13,'q',1)];
- for(let i=0;i<8;i++){const a=i*Math.PI/4;coins.push(mk(300+36*Math.cos(a),300+36*Math.sin(a),13,i%2?'b':'w',1))}
- score={p:0,c:0};turn='p';popped=[];lastShot=null;newStriker();begin();
+"use strict";
+/* ================= CONFIG ================= */
+const CFG = { W:420, H:640, GRAVITY:1500, BOUNCE:830, BALL_R:12, PLAT_W:96, PLAT_H:12, PLAT_BOTTOM:50,
+              MAX_LEVEL:12, LEVEL_EVERY:150, MODEL_COMPLEXITY:0 };
+const {W,H} = CFG;
+const $ = id => document.getElementById(id);
+const rand = (a,b) => a + Math.random()*(b-a);
+const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
+
+/* ================= STATE ================= */
+const game = { state:'ready', cam:0, ball:null, plats:[], coins:[], topY:0, coinScore:0, best:0, px:W/2, targetX:W/2 };
+try { game.best = +localStorage.getItem('handbounce-best') || 0; } catch (e) {}
+const height = () => Math.max(0, Math.floor(-game.cam/10));
+const level  = () => Math.min(CFG.MAX_LEVEL, Math.floor(height()/CFG.LEVEL_EVERY));
+const score  = () => height() + game.coinScore;
+const playerY = () => game.cam + H - CFG.PLAT_BOTTOM;
+
+function resetGame() {
+  Object.assign(game, { state:'play', cam:0, plats:[], coins:[], coinScore:0, topY:H-CFG.PLAT_BOTTOM });
+  game.ball = { x:game.px, y:H-90, vx:0, vy:0 };
+  generate();
+  $('msg').textContent = 'Slide your hand to keep the ball bouncing.';
 }
-function begin(){
- if(turn==='c'){phase='ai';aiTimer=performance.now()+1000;aiPlan();say('Computer is thinking…')}
- else{phase='aim';say('Your turn: slide your hand, then flick your finger.')}
+function endGame() {
+  game.state='over';
+  if (score()>game.best) { game.best=score(); try { localStorage.setItem('handbounce-best',game.best); } catch (e) {} }
+  $('msg').textContent = 'Game over. Click or press Space to play again.';
 }
-function shoot(dx,dy,v){
- const n=Math.hypot(dx,dy)||1;S.vx=dx/n*v;S.vy=dy/n*v;phase='moving';popped=[];
- lastShot={x:S.x,y:S.y,dx:dx/n,dy:dy/n,t:performance.now()};
+
+/* ================= WORLD GENERATION ================= */
+function generate() {
+  while (game.topY > game.cam - 300) {
+    const lv=level();
+    game.topY -= rand(95,135) + Math.min(lv*3,25);
+    const w=Math.max(54, CFG.PLAT_W-lv*5), x=rand(0,W-w);
+    const moving=Math.random()<Math.min(0.15+lv*0.07,0.7);
+    game.plats.push({ x, y:game.topY, w, vx: moving ? (Math.random()<.5?-1:1)*(50+lv*12) : 0 });
+    if (Math.random()<0.45) game.coins.push({ x:clamp(x+w/2+rand(-30,30),15,W-15), y:game.topY-rand(50,95) });
+  }
 }
-function step(dt){
- const bs=bodies(),f=Math.exp(-1.4*dt);
- for(const b of bs){
-  b.x+=b.vx*dt;b.y+=b.vy*dt;b.vx*=f;b.vy*=f;
-  if(b.x<B+b.r){b.x=B+b.r;b.vx=Math.abs(b.vx)*.8}
-  if(b.x>W-B-b.r){b.x=W-B-b.r;b.vx=-Math.abs(b.vx)*.8}
-  if(b.y<B+b.r){b.y=B+b.r;b.vy=Math.abs(b.vy)*.8}
-  if(b.y>H-B-b.r){b.y=H-B-b.r;b.vy=-Math.abs(b.vy)*.8}
- }
- for(let i=0;i<bs.length;i++)for(let j=i+1;j<bs.length;j++){
-  const a=bs[i],b=bs[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy),md=a.r+b.r;
-  if(d>=md||d===0)continue;
-  const nx=dx/d,ny=dy/d,im=1/a.m+1/b.m,ov=md-d;
-  a.x-=nx*ov*(1/a.m)/im;a.y-=ny*ov*(1/a.m)/im;b.x+=nx*ov*(1/b.m)/im;b.y+=ny*ov*(1/b.m)/im;
-  const vn=(b.vx-a.vx)*nx+(b.vy-a.vy)*ny;
-  if(vn<0){const j2=-(1.9)*vn/im;a.vx-=j2*nx/a.m;a.vy-=j2*ny/a.m;b.vx+=j2*nx/b.m;b.vy+=j2*ny/b.m}
- }
- for(const b of bs)if(PC.some(p=>Math.hypot(b.x-p[0],b.y-p[1])<PR)){b.dead=true;b.vx=b.vy=0;if(b!==S)popped.push(b)}
- coins=coins.filter(c=>!c.dead);
+
+/* ================= UPDATE ================= */
+function update(dt) {
+  const b=game.ball, r=CFG.BALL_R, prevBottom=b.y+r;
+  b.vy+=CFG.GRAVITY*dt; b.x+=b.vx*dt; b.y+=b.vy*dt;
+  if (b.x<r) { b.x=r; b.vx=Math.abs(b.vx); }
+  if (b.x>W-r) { b.x=W-r; b.vx=-Math.abs(b.vx); }
+  for (const p of game.plats) if (p.vx) {
+    p.x+=p.vx*dt; if (p.x<0) { p.x=0; p.vx=-p.vx; } if (p.x+p.w>W) { p.x=W-p.w; p.vx=-p.vx; }
+  }
+  if (b.vy>0) landOnPlatforms(b, prevBottom);
+  for (let i=game.coins.length-1;i>=0;i--) {
+    const c=game.coins[i];
+    if (Math.hypot(b.x-c.x,b.y-c.y)<r+10) { game.coins.splice(i,1); game.coinScore+=10; }
+  }
+  game.cam=Math.min(game.cam, b.y-H*0.42);
+  game.plats=game.plats.filter(p=>p.y<game.cam+H+60); game.coins=game.coins.filter(c=>c.y<game.cam+H+60);
+  generate();
+  if (b.y-r>game.cam+H) endGame();
 }
-function resolve(){
- for(const b of bodies())b.vx=b.vy=0;
- const me=turn==='p'?'w':'b';let keep=false;
- for(const c of popped){
-  if(c.t==='q'){score[turn]+=3;keep=true}
-  else{score[c.t==='w'?'p':'c']++;if(c.t===me)keep=true}
- }
- if(S.dead)keep=false;
- popped=[];
- if(!coins.some(c=>c.t==='w')||!coins.some(c=>c.t==='b')){
-  phase='over';say(`Game over: ${score.p>score.c?'You win!':score.p<score.c?'Computer wins.':'Draw.'} (${score.p} to ${score.c}). Press R to play again.`);return;
- }
- if(!keep)turn=turn==='p'?'c':'p';
- newStriker();begin();
+function landOnPlatforms(b, prevBottom) {
+  const r=CFG.BALL_R, bottom=b.y+r, py=playerY(), half=CFG.PLAT_W/2;
+  if (prevBottom<=py+14 && bottom>=py && Math.abs(b.x-game.px)<=half+r*0.6) {   // player platform: steer with hit position
+    b.y=py-r; b.vy=-CFG.BOUNCE; b.vx=clamp((b.x-game.px)/half,-1,1)*280; return;
+  }
+  for (const p of game.plats) {
+    if (prevBottom<=p.y+3 && bottom>=p.y && b.x>=p.x-r*.5 && b.x<=p.x+p.w+r*.5) { b.y=p.y-r; b.vy=-CFG.BOUNCE; b.vx*=0.6; return; }
+  }
 }
-function aiPlan(){
- let best=null;
- for(const c of coins){if(c.t==='w')continue;
-  for(const p of PC){
-   const d=Math.hypot(p[0]-c.x,p[1]-c.y),ux=(p[0]-c.x)/d,uy=(p[1]-c.y)/d,gx=c.x-ux*30,gy=c.y-uy*30;
-   for(let x=90;x<=W-90;x+=15){
-    const vx=gx-x,vy=gy-70;if(vy<=5)continue;
-    const l=Math.hypot(vx,vy),cs=(vx*ux+vy*uy)/l;if(cs<.35)continue;
-    const sc=cs-d/1500-l/3000;if(!best||sc>best.sc)best={sc,x,gx,gy,d,l};
-   }}}
- if(!best){const c=coins[Math.floor(Math.random()*coins.length)];best={x:300,gx:c.x,gy:c.y,d:300,l:300}}
- S.x=best.x;const a=Math.atan2(best.gy-70,best.gx-best.x)+(Math.random()-.5)*.08;
- ai={dx:Math.cos(a),dy:Math.sin(a),v:Math.min(1300,450+best.l+best.d*.9)};
+function movePlatform(dt) {
+  const keys=input.keys, dir=(keys.right?1:0)-(keys.left?1:0);
+  if (dir) game.targetX=clamp(game.targetX+dir*600*dt, CFG.PLAT_W/2, W-CFG.PLAT_W/2);
+  game.px+=(game.targetX-game.px)*(1-Math.exp(-dt*16));
 }
-function onResults(r){
- const oc=$('ov').getContext('2d');oc.clearRect(0,0,320,240);
- const lm=r.multiHandLandmarks&&r.multiHandLandmarks[0];
- handOn=!!lm;if(!lm){hist=[];return}
- oc.fillStyle='#0f0';for(const p of lm)oc.fillRect(p.x*320-2,p.y*240-2,4,4);
- const sz=Math.hypot((lm[0].x-lm[9].x)*640,(lm[0].y-lm[9].y)*480)||1;
- handX=1-lm[9].x;
- const t=performance.now(),rx=-(lm[8].x-lm[5].x)*640/sz,ry=(lm[8].y-lm[5].y)*480/sz;
- hist.push({t,rx,ry});while(hist.length&&t-hist[0].t>130)hist.shift();
- const a=hist[0],dt=(t-a.t)/1000;if(dt<.03)return;
- const vx=(rx-a.rx)/dt,vy=(ry-a.ry)/dt;speed=Math.hypot(vx,vy);
- if(speed>TH&&phase==='aim'&&turn==='p'&&t>flickCool){
-  if(vy>-.25*speed)return;
-  flickCool=t+700;shoot(vx,vy,Math.min(1400,350+speed*110));hist=[];
- }
+
+/* ================= RENDERING ================= */
+const ctx=$('game').getContext('2d');
+function roundRect(x,y,w,h,r) {
+  ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
 }
-$('start').onclick=async()=>{
- $('start').disabled=true;say('Starting camera and hand model (first load takes a few seconds)…');
- try{
-  const v=$('v'),st=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});
-  v.srcObject=st;await v.play();
-  hands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`});
-  hands.setOptions({maxNumHands:1,modelComplexity:1,minDetectionConfidence:.6,minTrackingConfidence:.5});
-  hands.onResults(onResults);await hands.initialize();
-  begin();
-  (async function lp(){if(v.readyState>=2)await hands.send({image:v});requestAnimationFrame(lp)})();
- }catch(e){say('Camera/model error: '+e.message+' (arrow keys + Space still work)');$('start').disabled=false}
-};
+function drawWorld() {
+  const hue=(200+level()*14)%360, g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,`hsl(${hue},55%,20%)`); g.addColorStop(1,`hsl(${(hue+30)%360},55%,8%)`);
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  ctx.save(); ctx.translate(0,-game.cam);
+  for (const p of game.plats) { ctx.fillStyle=p.vx?'#ff9f43':'#2ec4b6'; roundRect(p.x,p.y,p.w,CFG.PLAT_H,6); ctx.fill(); }
+  for (const c of game.coins) {
+    ctx.beginPath(); ctx.arc(c.x,c.y,9,0,7); ctx.fillStyle='#ffd23f'; ctx.fill();
+    ctx.beginPath(); ctx.arc(c.x-2,c.y-2,3,0,7); ctx.fillStyle='#fff8'; ctx.fill();
+  }
+  ctx.shadowColor='#ff4d9d'; ctx.shadowBlur=14; ctx.fillStyle='#ff4d9d';
+  roundRect(game.px-CFG.PLAT_W/2,playerY(),CFG.PLAT_W,CFG.PLAT_H,6); ctx.fill(); ctx.shadowBlur=0;
+  const b=game.ball;
+  if (b) { const rg=ctx.createRadialGradient(b.x-4,b.y-4,2,b.x,b.y,CFG.BALL_R);
+    rg.addColorStop(0,'#fff'); rg.addColorStop(1,'#4da3ff');
+    ctx.beginPath(); ctx.arc(b.x,b.y,CFG.BALL_R,0,7); ctx.fillStyle=rg; ctx.fill(); }
+  ctx.restore();
+}
+function drawText(t,y,size,color) { ctx.fillStyle=color||'#fff'; ctx.font=`bold ${size}px system-ui,sans-serif`; ctx.textAlign='center'; ctx.fillText(t,W/2,y); }
+function drawHud() {
+  ctx.textAlign='left'; ctx.fillStyle='#fff'; ctx.font='bold 20px system-ui,sans-serif';
+  ctx.fillText(`Score ${score()}`,14,28);
+  ctx.textAlign='right'; ctx.fillText(`Best ${game.best}`,W-14,28);
+  if (game.state==='ready') { drawText('HAND BOUNCE',H/2-30,38); drawText('Click or press Space to play',H/2+10,18,'#cde'); }
+  if (game.state==='over')  { drawText('GAME OVER',H/2-40,40); drawText(`Score ${score()}   Best ${game.best}`,H/2,20); drawText('Click or press Space to play again',H/2+36,16,'#cde'); }
+}
+
+/* ================= INPUT: KEYBOARD / MOUSE ================= */
+const input = { keys:{left:false,right:false} };
+const startOrRestart = () => { if (game.state!=='play') resetGame(); };
 addEventListener('keydown',e=>{
- if(e.key==='r'||e.key==='R')reset();
- if(e.key===']')TH+=.5;if(e.key==='[')TH=Math.max(1,TH-.5);
- if(phase==='aim'&&turn==='p'){
-  if(e.key==='ArrowLeft')S.x=Math.max(90,S.x-15);
-  if(e.key==='ArrowRight')S.x=Math.min(W-90,S.x+15);
-  if(e.key===' '){e.preventDefault();shoot(0,-1,900)}
- }
+  if (e.key==='ArrowLeft'||e.key==='a'||e.key==='A') input.keys.left=true;
+  if (e.key==='ArrowRight'||e.key==='d'||e.key==='D') input.keys.right=true;
+  if (e.key===' '||e.key==='Enter') { e.preventDefault(); startOrRestart(); }
 });
-function disc(c,col){cx.beginPath();cx.arc(c.x,c.y,c.r,0,7);cx.fillStyle=col;cx.fill();cx.strokeStyle='#0006';cx.lineWidth=2;cx.stroke()}
-function draw(now){
- cx.fillStyle='#5a3a1c';cx.fillRect(0,0,W,H);
- cx.fillStyle='#e8c88a';cx.fillRect(B,B,W-2*B,H-2*B);
- cx.strokeStyle='#8b5a2b';cx.lineWidth=2;
- cx.beginPath();cx.arc(300,300,50,0,7);cx.stroke();
- for(const y of[70,H-70]){cx.beginPath();cx.moveTo(90,y);cx.lineTo(W-90,y);cx.stroke()}
- cx.fillStyle='#111';for(const p of PC){cx.beginPath();cx.arc(p[0],p[1],PR,0,7);cx.fill()}
- for(const c of coins)disc(c,c.t==='w'?'#f6efe0':c.t==='b'?'#222':'#c0392b');
- if(!S.dead)disc(S,'#2f8fff');
- if(lastShot&&now-lastShot.t<1500){
-  cx.globalAlpha=1-(now-lastShot.t)/1500;cx.strokeStyle='#2f8fff';cx.lineWidth=3;
-  cx.beginPath();cx.moveTo(lastShot.x,lastShot.y);cx.lineTo(lastShot.x+lastShot.dx*160,lastShot.y+lastShot.dy*160);cx.stroke();cx.globalAlpha=1;
- }
- $('score').textContent=`You ${score.p}  |  Computer ${score.c}`;
- $('spd').textContent=`Flick speed ${speed.toFixed(1)} / needed ${TH.toFixed(1)}${hands&&!handOn?'  (show your hand)':''}`;
+addEventListener('keyup',e=>{
+  if (e.key==='ArrowLeft'||e.key==='a'||e.key==='A') input.keys.left=false;
+  if (e.key==='ArrowRight'||e.key==='d'||e.key==='D') input.keys.right=false;
+});
+$('game').addEventListener('click',startOrRestart);
+
+/* ================= INPUT: HAND TRACKING ================= */
+let mirror=false, handsModel=null, handSeen=false;
+function onHandResults(r) {
+  const lm=r.multiHandLandmarks && r.multiHandLandmarks[0], oc=$('overlay'), g=oc.getContext('2d');
+  g.clearRect(0,0,oc.width,oc.height);
+  handSeen=!!lm; if (!lm) return;
+  g.fillStyle='#0f0'; for (const p of lm) g.fillRect(p.x*oc.width-2,p.y*oc.height-2,4,4);
+  const x=mirror?1-lm[9].x:lm[9].x;                       // lm[9] = middle of the palm
+  game.targetX=clamp((x-.12)/.76,0,1)*(W-CFG.PLAT_W)+CFG.PLAT_W/2;
 }
-let last=performance.now(),acc=0;
-function frame(now){
- const dt=Math.min(.05,(now-last)/1000);last=now;speed*=.95;
- if(phase==='aim'&&turn==='p'&&handOn&&handX!==null&&speed<TH*.6){
-  const tx=90+Math.min(1,Math.max(0,(handX-.2)/.6))*(W-180);S.x+=(tx-S.x)*.25;
- }
- if(phase==='ai'&&now>aiTimer)shoot(ai.dx,ai.dy,ai.v);
- if(phase==='moving'){
-  acc+=dt;while(acc>=1/240){step(1/240);acc-=1/240}
-  if(bodies().every(b=>Math.hypot(b.vx,b.vy)<8))resolve();
- }
- draw(now);requestAnimationFrame(frame);
+async function startCamera() {
+  const btn=$('start'), video=$('video'); btn.disabled=true; $('msg').textContent='Starting camera and hand model (first load takes a few seconds)...';
+  try {
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});
+    await video.play();
+    handsModel=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`});
+    handsModel.setOptions({maxNumHands:1,modelComplexity:CFG.MODEL_COMPLEXITY,minDetectionConfidence:.6,minTrackingConfidence:.5});
+    handsModel.onResults(onHandResults); await handsModel.initialize();
+    $('msg').textContent='Camera ready. Hold up your hand, then click the game or press Space.';
+    (async function loop(){ if (video.readyState>=2) await handsModel.send({image:video}); requestAnimationFrame(loop); })();
+  } catch (e) { $('msg').textContent='Camera/model error: '+e.message+' (keyboard still works)'; btn.disabled=false; }
 }
-reset();requestAnimationFrame(frame);
+$('start').onclick=startCamera;
+$('mirror').onchange=e=>{ mirror=e.target.checked; $('cam').classList.toggle('mirror',mirror); };
+
+/* ================= MAIN LOOP ================= */
+let last=performance.now();
+function frame(now) {
+  const dt=Math.min(1/30,Math.max(0.001,(now-last)/1000)); last=now;
+  movePlatform(dt);
+  if (game.state==='play') update(dt);
+  drawWorld(); drawHud();
+  $('handStatus').textContent = handsModel ? (handSeen?'Hand detected':'No hand detected: raise your hand into the video') : '';
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
 </script></body></html>
