@@ -18,59 +18,86 @@ small{color:#9aa;line-height:1.5}
 <div class="side">
  <div class="cam" id="cam"><video id="video" playsinline muted autoplay></video><canvas id="overlay" width="320" height="240"></canvas></div>
  <button id="start">Start camera</button>
- <div id="msg">Click the game or press Space to play.</div>
+ <div id="msg">Use the mouse or Up/Down + Enter in the menus.</div>
  <div id="handStatus"></div>
  <label><input type="checkbox" id="mirror"> Mirror camera view (tick if the platform moves the wrong way)</label>
- <small>Move your hand left and right to slide the pink platform under the ball.
- Land on floating platforms, grab coins, and don't let the ball fall off the bottom.<br>
- Keyboard backup: Left/Right arrows or A/D. Space or click to start and restart.</small>
+ <small>Move your hand left/right to steer the pink platform. Menus: mouse, or Up/Down and Enter.
+ Esc or P pauses. Keyboard backup in game: Left/Right or A/D.</small>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
 <script>
 "use strict";
 /* ================= CONFIG ================= */
-const CFG = { W:420, H:640, GRAVITY:1500, BOUNCE:830, BALL_R:12, PLAT_W:96, PLAT_H:12, PLAT_BOTTOM:50,
-              MAX_LEVEL:12, LEVEL_EVERY:150, MODEL_COMPLEXITY:0 };
+const CFG = { W:420, H:640, GRAVITY:1500, BOUNCE:830, BALL_R:12, PLAT_W:96, FLOAT_W:120, PLAT_H:12, PLAT_BOTTOM:50, MODEL_COMPLEXITY:0, HAND_LOST_PAUSE:2.5 };
 const {W,H} = CFG;
+// goal = score to reach. moving = share of moving platforms. narrow = px removed from platform width.
+// jitter = random sideways kick per bounce. vary = random bounce-height variation. wind = sideways push strength.
+const LEVELS = [
+ {name:'Warm Up',     goal:100, hue:200, moving:0,   speed:0,   narrow:0,  jitter:15, vary:.02, wind:0},
+ {name:'Sky Steps',   goal:150, hue:150, moving:.2,  speed:50,  narrow:6,  jitter:25, vary:.03, wind:0},
+ {name:'Drift',       goal:200, hue:270, moving:.25, speed:60,  narrow:10, jitter:30, vary:.04, wind:60},
+ {name:'Slider Alley',goal:250, hue:30,  moving:.5,  speed:90,  narrow:14, jitter:30, vary:.04, wind:40},
+ {name:'Gust Valley', goal:300, hue:190, moving:.35, speed:80,  narrow:18, jitter:40, vary:.05, wind:110},
+ {name:'Needle Path', goal:350, hue:330, moving:.4,  speed:100, narrow:30, jitter:40, vary:.05, wind:70},
+ {name:'Storm',       goal:400, hue:240, moving:.55, speed:120, narrow:26, jitter:50, vary:.06, wind:140},
+ {name:'Final Climb', goal:500, hue:0,   moving:.65, speed:140, narrow:34, jitter:55, vary:.07, wind:150}
+];
+const ENDLESS = LEVELS.length;
 const $ = id => document.getElementById(id);
 const rand = (a,b) => a + Math.random()*(b-a);
 const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
 
-/* ================= STATE ================= */
-const game = { state:'ready', cam:0, ball:null, plats:[], coins:[], topY:0, coinScore:0, best:0, px:W/2, targetX:W/2 };
-try { game.best = +localStorage.getItem('handbounce-best') || 0; } catch (e) {}
+/* ================= SAVE DATA ================= */
+let save = { unlocked:1, best:{} };
+try { Object.assign(save, JSON.parse(localStorage.getItem('handbounce-v2')) || {}); } catch (e) {}
+const persist = () => { try { localStorage.setItem('handbounce-v2', JSON.stringify(save)); } catch (e) {} };
+
+/* ================= GAME STATE ================= */
+const game = { state:'menu', cur:0, cam:0, t:0, windPhase:0, ball:null, plats:[], coins:[], topY:0, coinScore:0, px:W/2, targetX:W/2, handLost:0 };
 const height = () => Math.max(0, Math.floor(-game.cam/10));
-const level  = () => Math.min(CFG.MAX_LEVEL, Math.floor(height()/CFG.LEVEL_EVERY));
 const score  = () => height() + game.coinScore;
 const playerY = () => game.cam + H - CFG.PLAT_BOTTOM;
+function params() {
+  if (game.cur < ENDLESS) return LEVELS[game.cur];
+  const lv = Math.min(12, Math.floor(height()/150));
+  return { name:'Endless', goal:Infinity, hue:(200+lv*14)%360, moving:Math.min(.15+lv*.07,.7), speed:50+lv*12,
+           narrow:lv*5, jitter:20+lv*4, vary:.02+lv*.005, wind:lv*12 };
+}
+const currentWind = () => Math.sin(game.t*0.6+game.windPhase)*params().wind;
 
-function resetGame() {
-  Object.assign(game, { state:'play', cam:0, plats:[], coins:[], coinScore:0, topY:H-CFG.PLAT_BOTTOM });
+function startLevel(i) {
+  Object.assign(game, { cur:i, cam:0, t:0, windPhase:rand(0,6.28), plats:[], coins:[], coinScore:0, topY:H-CFG.PLAT_BOTTOM, handLost:0 });
   game.ball = { x:game.px, y:H-90, vx:0, vy:0 };
-  generate();
-  $('msg').textContent = 'Slide your hand to keep the ball bouncing.';
+  generate(); go('play');
 }
 function endGame() {
-  game.state='over';
-  if (score()>game.best) { game.best=score(); try { localStorage.setItem('handbounce-best',game.best); } catch (e) {} }
-  $('msg').textContent = 'Game over. Click or press Space to play again.';
+  save.best[game.cur] = Math.max(save.best[game.cur]||0, score()); persist(); go('over');
+}
+function winLevel() {
+  save.best[game.cur] = Math.max(save.best[game.cur]||0, score());
+  save.unlocked = Math.min(ENDLESS, Math.max(save.unlocked, game.cur+2)); persist(); go('won');
 }
 
 /* ================= WORLD GENERATION ================= */
 function generate() {
+  const p=params();
   while (game.topY > game.cam - 300) {
-    const lv=level();
-    game.topY -= rand(95,135) + Math.min(lv*3,25);
-    const w=Math.max(54, CFG.PLAT_W-lv*5), x=rand(0,W-w);
-    const moving=Math.random()<Math.min(0.15+lv*0.07,0.7);
-    game.plats.push({ x, y:game.topY, w, vx: moving ? (Math.random()<.5?-1:1)*(50+lv*12) : 0 });
+    game.topY -= rand(80,115) + Math.min(p.narrow*0.7,24);
+    const w=Math.max(54, CFG.FLOAT_W-p.narrow), x=rand(0,W-w);
+    game.plats.push({ x, y:game.topY, w, vx: Math.random()<p.moving ? (Math.random()<.5?-1:1)*p.speed : 0 });
     if (Math.random()<0.45) game.coins.push({ x:clamp(x+w/2+rand(-30,30),15,W-15), y:game.topY-rand(50,95) });
   }
 }
 
 /* ================= UPDATE ================= */
+function bounce(b, vx) {                       // slightly random height and sideways kick every bounce
+  const p=params();
+  b.vy = -CFG.BOUNCE*(1+rand(-p.vary,p.vary));
+  b.vx = clamp(vx+rand(-p.jitter,p.jitter), -420, 420);
+}
 function update(dt) {
   const b=game.ball, r=CFG.BALL_R, prevBottom=b.y+r;
+  game.t+=dt; b.vx+=currentWind()*dt;
   b.vy+=CFG.GRAVITY*dt; b.x+=b.vx*dt; b.y+=b.vy*dt;
   if (b.x<r) { b.x=r; b.vx=Math.abs(b.vx); }
   if (b.x>W-r) { b.x=W-r; b.vx=-Math.abs(b.vx); }
@@ -85,33 +112,77 @@ function update(dt) {
   game.cam=Math.min(game.cam, b.y-H*0.42);
   game.plats=game.plats.filter(p=>p.y<game.cam+H+60); game.coins=game.coins.filter(c=>c.y<game.cam+H+60);
   generate();
+  if (score()>=params().goal) return winLevel();
   if (b.y-r>game.cam+H) endGame();
 }
 function landOnPlatforms(b, prevBottom) {
   const r=CFG.BALL_R, bottom=b.y+r, py=playerY(), half=CFG.PLAT_W/2;
-  if (prevBottom<=py+14 && bottom>=py && Math.abs(b.x-game.px)<=half+r*0.6) {   // player platform: steer with hit position
-    b.y=py-r; b.vy=-CFG.BOUNCE; b.vx=clamp((b.x-game.px)/half,-1,1)*280; return;
+  if (prevBottom<=py+14 && bottom>=py && Math.abs(b.x-game.px)<=half+r*0.6) {   // hit position steers the ball
+    b.y=py-r; bounce(b, clamp((b.x-game.px)/half,-1,1)*280); return;
   }
-  for (const p of game.plats) {
-    if (prevBottom<=p.y+3 && bottom>=p.y && b.x>=p.x-r*.5 && b.x<=p.x+p.w+r*.5) { b.y=p.y-r; b.vy=-CFG.BOUNCE; b.vx*=0.6; return; }
-  }
+  for (const p of game.plats)
+    if (prevBottom<=p.y+3 && bottom>=p.y && b.x>=p.x-r*.5 && b.x<=p.x+p.w+r*.5) { b.y=p.y-r; bounce(b,b.vx*0.6); return; }
 }
 function movePlatform(dt) {
-  const keys=input.keys, dir=(keys.right?1:0)-(keys.left?1:0);
+  const dir=(input.keys.right?1:0)-(input.keys.left?1:0);
   if (dir) game.targetX=clamp(game.targetX+dir*600*dt, CFG.PLAT_W/2, W-CFG.PLAT_W/2);
   game.px+=(game.targetX-game.px)*(1-Math.exp(-dt*16));
 }
 
+/* ================= UI (buttons drawn on the canvas) ================= */
+const ui = { buttons:[], focus:-1, hover:-1 };
+const MSG = { menu:'Use the mouse or Up/Down + Enter in the menus.', play:'Slide your hand to keep the ball bouncing.',
+              paused:'Paused.', over:'Game over.', won:'Level complete!', levels:'Pick a level.', how:'' };
+function go(state) { game.state=state; buildUI(); if (MSG[state]!==undefined && state!=='how') $('msg').textContent=MSG[state]; }
+function buildUI() {
+  const B=[], s=game.state;
+  const stack=(items,y0)=>items.forEach((it,i)=>B.push({x:W/2-120,y:y0+i*62,w:240,h:46,...it}));
+  const toLevels={label:'Levels',action:()=>go('levels')}, toMenu={label:'Main Menu',action:()=>go('menu')};
+  if (s==='menu') stack([{label:'Play',action:()=>go('levels')},{label:'Endless',action:()=>startLevel(ENDLESS)},{label:'How to Play',action:()=>go('how')}],250);
+  if (s==='how') stack([{label:'Back',action:()=>go('menu')}],540);
+  if (s==='levels') {
+    for (let i=0;i<=ENDLESS;i++) {
+      const locked=i<ENDLESS && i>=save.unlocked, best=save.best[i];
+      B.push({ x:33+(i%3)*122, y:120+Math.floor(i/3)*96, w:110, h:84, grid:true, disabled:locked, action:()=>startLevel(i),
+        label:i<ENDLESS?String(i+1):'\u221E', sub:locked?'Locked':(i<ENDLESS?LEVELS[i].name:'Endless'), sub2:best?`Best ${best}`:'' });
+    }
+    stack([{label:'Back',action:()=>go('menu')}],440);
+  }
+  if (s==='play') B.push({ x:W-46, y:36, w:34, h:30, small:true, label:'II', action:pause });
+  if (s==='paused') stack([{label:'Resume',action:resume},{label:'Restart',action:()=>startLevel(game.cur)},toLevels,toMenu],230);
+  if (s==='over') stack([{label:'Retry',action:()=>startLevel(game.cur)},toLevels,toMenu],300);
+  if (s==='won') stack([...(game.cur<ENDLESS-1?[{label:'Next Level',action:()=>startLevel(game.cur+1)}]:[]),
+                        {label:'Replay',action:()=>startLevel(game.cur)},toLevels],300);
+  ui.buttons=B; ui.hover=-1; ui.focus=s==='play'?-1:B.findIndex(b=>!b.disabled);
+}
+const pause  = () => { if (game.state==='play') go('paused'); };
+const resume = () => { if (game.state==='paused') go('play'); };
+function back() {
+  const s=game.state;
+  if (s==='play') pause(); else if (s==='paused') resume();
+  else if (s==='how'||s==='levels') go('menu'); else if (s==='over'||s==='won') go('levels');
+}
+function moveFocus(d) {
+  const n=ui.buttons.length; let i=ui.focus; if (!n) return;
+  for (let k=0;k<n;k++) { i=(i+d+n)%n; if (!ui.buttons[i].disabled) { ui.focus=i; return; } }
+}
+
 /* ================= RENDERING ================= */
-const ctx=$('game').getContext('2d');
+const cv=$('game'), ctx=cv.getContext('2d');
 function roundRect(x,y,w,h,r) {
   ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
   ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
 }
-function drawWorld() {
-  const hue=(200+level()*14)%360, g=ctx.createLinearGradient(0,0,0,H);
+function text(t,x,y,size,color,align) {
+  ctx.fillStyle=color||'#fff'; ctx.font=`bold ${size}px system-ui,sans-serif`; ctx.textAlign=align||'center'; ctx.fillText(t,x,y);
+}
+function background(hue) {
+  const g=ctx.createLinearGradient(0,0,0,H);
   g.addColorStop(0,`hsl(${hue},55%,20%)`); g.addColorStop(1,`hsl(${(hue+30)%360},55%,8%)`);
   ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+}
+function drawWorld() {
+  background(params().hue);
   ctx.save(); ctx.translate(0,-game.cam);
   for (const p of game.plats) { ctx.fillStyle=p.vx?'#ff9f43':'#2ec4b6'; roundRect(p.x,p.y,p.w,CFG.PLAT_H,6); ctx.fill(); }
   for (const c of game.coins) {
@@ -120,34 +191,71 @@ function drawWorld() {
   }
   ctx.shadowColor='#ff4d9d'; ctx.shadowBlur=14; ctx.fillStyle='#ff4d9d';
   roundRect(game.px-CFG.PLAT_W/2,playerY(),CFG.PLAT_W,CFG.PLAT_H,6); ctx.fill(); ctx.shadowBlur=0;
-  const b=game.ball;
-  if (b) { const rg=ctx.createRadialGradient(b.x-4,b.y-4,2,b.x,b.y,CFG.BALL_R);
-    rg.addColorStop(0,'#fff'); rg.addColorStop(1,'#4da3ff');
-    ctx.beginPath(); ctx.arc(b.x,b.y,CFG.BALL_R,0,7); ctx.fillStyle=rg; ctx.fill(); }
+  const b=game.ball, rg=ctx.createRadialGradient(b.x-4,b.y-4,2,b.x,b.y,CFG.BALL_R);
+  rg.addColorStop(0,'#fff'); rg.addColorStop(1,'#4da3ff');
+  ctx.beginPath(); ctx.arc(b.x,b.y,CFG.BALL_R,0,7); ctx.fillStyle=rg; ctx.fill();
   ctx.restore();
 }
-function drawText(t,y,size,color) { ctx.fillStyle=color||'#fff'; ctx.font=`bold ${size}px system-ui,sans-serif`; ctx.textAlign='center'; ctx.fillText(t,W/2,y); }
 function drawHud() {
-  ctx.textAlign='left'; ctx.fillStyle='#fff'; ctx.font='bold 20px system-ui,sans-serif';
-  ctx.fillText(`Score ${score()}`,14,28);
-  ctx.textAlign='right'; ctx.fillText(`Best ${game.best}`,W-14,28);
-  if (game.state==='ready') { drawText('HAND BOUNCE',H/2-30,38); drawText('Click or press Space to play',H/2+10,18,'#cde'); }
-  if (game.state==='over')  { drawText('GAME OVER',H/2-40,40); drawText(`Score ${score()}   Best ${game.best}`,H/2,20); drawText('Click or press Space to play again',H/2+36,16,'#cde'); }
+  const p=params();
+  text(`Score ${score()}`,14,28,20,'#fff','left');
+  text(p.name,W/2,28,14,'#cde');
+  if (p.goal===Infinity) text(`Best ${save.best[ENDLESS]||0}`,14,50,13,'#cde','left');
+  else {
+    ctx.fillStyle='#ffffff30'; roundRect(14,40,W-28,6,3); ctx.fill();
+    ctx.fillStyle='#3ecf8e'; roundRect(14,40,Math.max(6,(W-28)*Math.min(1,score()/p.goal)),6,3); ctx.fill();
+    text(`Goal ${p.goal}`,14,62,12,'#cde','left');
+  }
+  if (p.wind>0) {                                        // wind indicator
+    const w=currentWind()/p.wind*50;
+    text('wind',W/2,62,11,'#9cf'); ctx.strokeStyle='#9cf'; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.moveTo(W/2,70); ctx.lineTo(W/2+w,70); ctx.stroke();
+  }
+}
+function drawScreenText() {
+  const s=game.state, p=params();
+  if (s==='menu') { text('HAND BOUNCE',W/2,150,40); text('Steer with your hand',W/2,185,18,'#cde'); }
+  if (s==='how') {
+    text('How to Play',W/2,100,32);
+    ['Move your hand left/right to slide','the pink platform under the ball.','',
+     'The ball bounces by itself. Hit the','edge of the platform to send it sideways.','','Land on green and orange platforms,','collect coins (+10), reach the goal.',
+     '','Bounces are a little random, and some','levels have wind. Stay ready!','','Esc or P pauses the game.']
+     .forEach((l,i)=>text(l,W/2,160+i*26,17,'#e6eef6'));
+  }
+  if (s==='levels') text('Select Level',W/2,80,32);
+  if (s==='paused') text('PAUSED',W/2,170,40);
+  if (s==='over') { text('GAME OVER',W/2,170,40); text(`Score ${score()}`,W/2,210,22); text(`Best ${save.best[game.cur]||0}`,W/2,240,18,'#cde'); }
+  if (s==='won') { text('LEVEL COMPLETE!',W/2,170,34,'#7dffb0'); text(`${p.name}: score ${score()}`,W/2,210,20); text(`Best ${save.best[game.cur]||0}`,W/2,240,18,'#cde'); }
+}
+function drawButtons() {
+  ui.buttons.forEach((b,i)=>{
+    const on=i===ui.focus||i===ui.hover;
+    ctx.fillStyle=b.disabled?'#ffffff14':on?'#ff4d9d':'#ffffff2e'; roundRect(b.x,b.y,b.w,b.h,10); ctx.fill();
+    const col=b.disabled?'#fff6':'#fff';
+    if (b.grid) { text(b.label,b.x+b.w/2,b.y+36,26,col); text(b.sub,b.x+b.w/2,b.y+56,12,col); if (b.sub2) text(b.sub2,b.x+b.w/2,b.y+73,11,'#ffd23f'); }
+    else text(b.label,b.x+b.w/2,b.y+(b.small?20:30),b.small?16:20,col);
+  });
 }
 
 /* ================= INPUT: KEYBOARD / MOUSE ================= */
 const input = { keys:{left:false,right:false} };
-const startOrRestart = () => { if (game.state!=='play') resetGame(); };
+const isLeft=k=>k==='ArrowLeft'||k==='a'||k==='A', isRight=k=>k==='ArrowRight'||k==='d'||k==='D';
 addEventListener('keydown',e=>{
-  if (e.key==='ArrowLeft'||e.key==='a'||e.key==='A') input.keys.left=true;
-  if (e.key==='ArrowRight'||e.key==='d'||e.key==='D') input.keys.right=true;
-  if (e.key===' '||e.key==='Enter') { e.preventDefault(); startOrRestart(); }
+  const k=e.key;
+  if (isLeft(k)) input.keys.left=true; if (isRight(k)) input.keys.right=true;
+  if (k==='Escape'||k==='p'||k==='P') return back();
+  if (game.state==='play') return;
+  if (k==='ArrowUp'||k==='ArrowDown') { e.preventDefault(); moveFocus(k==='ArrowUp'?-1:1); }
+  if (k==='Enter'||k===' ') { e.preventDefault(); const b=ui.buttons[ui.focus]; if (b&&!b.disabled) b.action(); }
 });
-addEventListener('keyup',e=>{
-  if (e.key==='ArrowLeft'||e.key==='a'||e.key==='A') input.keys.left=false;
-  if (e.key==='ArrowRight'||e.key==='d'||e.key==='D') input.keys.right=false;
-});
-$('game').addEventListener('click',startOrRestart);
+addEventListener('keyup',e=>{ if (isLeft(e.key)) input.keys.left=false; if (isRight(e.key)) input.keys.right=false; });
+addEventListener('blur',()=>{ input.keys.left=input.keys.right=false; });
+document.addEventListener('visibilitychange',()=>{ if (document.hidden) pause(); });
+const canvasPos=e=>{ const r=cv.getBoundingClientRect(); return {x:(e.clientX-r.left)*W/r.width, y:(e.clientY-r.top)*H/r.height}; };
+const hitButton=p=>ui.buttons.findIndex(b=>!b.disabled&&p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h);
+cv.addEventListener('mousemove',e=>{ ui.hover=hitButton(canvasPos(e)); });
+cv.addEventListener('mouseleave',()=>{ ui.hover=-1; });
+cv.addEventListener('click',e=>{ const i=hitButton(canvasPos(e)); if (i>=0) ui.buttons[i].action(); });
 
 /* ================= INPUT: HAND TRACKING ================= */
 let mirror=false, handsModel=null, handSeen=false;
@@ -167,7 +275,7 @@ async function startCamera() {
     handsModel=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`});
     handsModel.setOptions({maxNumHands:1,modelComplexity:CFG.MODEL_COMPLEXITY,minDetectionConfidence:.6,minTrackingConfidence:.5});
     handsModel.onResults(onHandResults); await handsModel.initialize();
-    $('msg').textContent='Camera ready. Hold up your hand, then click the game or press Space.';
+    $('msg').textContent='Camera ready. Hold up your hand and pick a level.';
     (async function loop(){ if (video.readyState>=2) await handsModel.send({image:video}); requestAnimationFrame(loop); })();
   } catch (e) { $('msg').textContent='Camera/model error: '+e.message+' (keyboard still works)'; btn.disabled=false; }
 }
@@ -179,10 +287,19 @@ let last=performance.now();
 function frame(now) {
   const dt=Math.min(1/30,Math.max(0.001,(now-last)/1000)); last=now;
   movePlatform(dt);
-  if (game.state==='play') update(dt);
-  drawWorld(); drawHud();
+  if (game.state==='play') {
+    update(dt);
+    game.handLost = (handsModel && !handSeen) ? game.handLost+dt : 0;           // pause if the hand disappears
+    if (game.handLost>CFG.HAND_LOST_PAUSE) { pause(); $('msg').textContent='Paused: hand lost. Raise your hand, then press Resume.'; }
+  }
+  const s=game.state;
+  if (game.ball && (s==='play'||s==='paused'||s==='over'||s==='won')) {
+    drawWorld(); drawHud();
+    if (s!=='play') { ctx.fillStyle='#000a'; ctx.fillRect(0,0,W,H); }
+  } else background(s==='menu'?220:250);
+  drawScreenText(); drawButtons();
   $('handStatus').textContent = handsModel ? (handSeen?'Hand detected':'No hand detected: raise your hand into the video') : '';
   requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
+buildUI(); requestAnimationFrame(frame);
 </script></body></html>
